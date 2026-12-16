@@ -8,19 +8,21 @@
   <link rel="stylesheet" href="/static/style.css" />
 </head>
 <body>
+  <a class="skip-link" href="#main-content">Skip to content</a>
   <header class="topbar">
     <div class="brand">
       <span class="logo" aria-hidden="true">&#129514;</span>
       <div>
         <h1>Mutante</h1>
-        <p class="tagline">Paste a Python repo. See which bugs your tests don't catch.</p>
+        <p class="tagline">Paste a Python or JS repo. See which bugs your tests don't catch.</p>
       </div>
     </div>
     <a class="ghost" href="https://github.com/alfonsodg/mutante" target="_blank" rel="noreferrer">GitHub</a>
   </header>
 
-  <main>
-    <section class="panel hero">
+  <main id="main-content">
+    <section class="panel hero" aria-labelledby="analyze-heading">
+      <h2 id="analyze-heading" class="sr-only">Analyze a repository</h2>
       <form id="analyze-form" autocomplete="off">
         <label for="repo-url">Public GitHub repository URL</label>
         <div class="input-row">
@@ -29,27 +31,41 @@
         </div>
         <div class="hero-foot">
           <button type="button" class="btn ghost" id="sample-btn">Try the sample repo</button>
-          <span class="hint">Python + pytest &middot; shallow clone &middot; isolated temp copy per mutant &middot; timeout per mutant</span>
+          <span class="hint">Python + pytest &middot; JS/TS experimental &middot; shallow clone &middot; isolated copy per mutant</span>
         </div>
+        <details class="advanced">
+          <summary>Advanced options</summary>
+          <div class="advanced-grid">
+            <label for="max-mutants">Max mutants
+              <input id="max-mutants" type="number" min="1" max="40" value="20" />
+            </label>
+            <label for="timeout-per-mutant">Timeout per mutant (s)
+              <input id="timeout-per-mutant" type="number" min="1" max="60" value="10" />
+            </label>
+            <label class="check-label"><input id="use-coverage" type="checkbox" /> Focus on covered lines (Python)</label>
+            <label class="check-label"><input id="synth-enabled" type="checkbox" checked /> Verify killing tests</label>
+          </div>
+        </details>
       </form>
     </section>
 
-    <section id="progress-panel" class="panel progress-panel hidden" aria-live="polite">
+    <section id="progress-panel" class="panel progress-panel hidden" aria-live="polite" aria-atomic="true">
       <div class="progress-head">
         <span id="stage-badge" class="badge">queued</span>
         <span id="progress-message">Starting…</span>
         <span id="progress-count" class="muted"></span>
+        <button type="button" class="btn ghost small hidden" id="cancel-btn">Cancel</button>
       </div>
-      <div class="bar"><div id="progress-fill" class="bar-fill"></div></div>
+      <div class="bar" role="progressbar" aria-label="Analysis progress"><div id="progress-fill" class="bar-fill"></div></div>
     </section>
 
-    <section id="error-panel" class="panel error-panel hidden">
+    <section id="error-panel" class="panel error-panel hidden" role="alert">
       <h2>Could not analyze this repo</h2>
       <p id="error-message"></p>
       <pre id="error-output" class="output hidden"></pre>
     </section>
 
-    <section id="results" class="hidden">
+    <section id="results" class="hidden" aria-label="Analysis results">
       <div class="score-grid">
         <div class="panel score-card">
           <p class="eyebrow">Mutation score</p>
@@ -59,6 +75,8 @@
           </div>
           <p id="score-verdict" class="verdict"></p>
           <p id="repo-meta" class="muted small"></p>
+          <p id="result-badges" class="result-badges"></p>
+          <div id="warnings" class="warnings hidden" role="status"></div>
         </div>
         <div class="stat-cards">
           <div class="panel stat"><span id="stat-total" class="stat-num">0</span><span class="stat-label">mutants generated</span></div>
@@ -66,6 +84,11 @@
           <div class="panel stat bad"><span id="stat-survived" class="stat-num">0</span><span class="stat-label">survived (bugs missed)</span></div>
         </div>
       </div>
+
+      <section class="panel" aria-labelledby="operator-stats-title">
+        <h2 id="operator-stats-title" class="section-title">Score by operator</h2>
+        <div id="operator-stats" class="operator-stats"></div>
+      </section>
 
       <div class="panel toolbar">
         <div>
@@ -75,23 +98,75 @@
         <div class="toolbar-actions">
           <button type="button" class="btn ghost" id="export-md">Download Markdown</button>
           <button type="button" class="btn ghost" id="export-json">Download JSON</button>
+          <button type="button" class="btn ghost" id="export-tests">Download killing tests</button>
         </div>
       </div>
 
+      <div class="panel filter-bar" aria-label="Survivor filters">
+        <div class="filter-field">
+          <label for="survivor-search">Search</label>
+          <input id="survivor-search" type="search" placeholder="file, function, explanation…" />
+        </div>
+        <div class="filter-field">
+          <label for="operator-filter">Operator</label>
+          <select id="operator-filter"><option value="">All operators</option></select>
+        </div>
+        <div class="filter-field">
+          <label for="confidence-filter">Confidence</label>
+          <select id="confidence-filter">
+            <option value="">Any confidence</option>
+            <option value="high">High</option>
+            <option value="medium">Medium</option>
+          </select>
+        </div>
+        <div class="filter-field">
+          <label for="survivor-sort">Sort</label>
+          <select id="survivor-sort">
+            <option value="file">File / line</option>
+            <option value="operator">Operator</option>
+            <option value="confidence">Confidence</option>
+          </select>
+        </div>
+        <p id="filter-count" class="muted small" aria-live="polite"></p>
+      </div>
+
       <div id="survivors-list" class="cards"></div>
+
+      <section class="panel pr-panel" aria-labelledby="pr-title">
+        <h2 id="pr-title" class="section-title">Post to GitHub PR</h2>
+        <p class="muted small">Preview inline review comments for surviving mutants on changed lines. Token is configured server-side.</p>
+        <div class="input-row">
+          <label class="sr-only" for="pr-ref">Pull request reference</label>
+          <input id="pr-ref" type="text" placeholder="owner/repo#123" />
+          <button type="button" class="btn ghost" id="pr-preview">Preview PR comment</button>
+        </div>
+        <pre id="pr-output" class="output hidden"></pre>
+      </section>
 
       <details id="killed-details" class="panel killed-panel">
         <summary><span id="killed-summary">Killed mutants</span></summary>
         <div id="killed-list" class="killed-list"></div>
       </details>
     </section>
+
+    <section class="panel history-panel" aria-labelledby="history-title">
+      <div class="toolbar">
+        <div>
+          <h2 id="history-title" class="section-title">Recent analyses</h2>
+          <p class="muted small">Stored in SQLite and kept across restarts.</p>
+        </div>
+        <button type="button" class="btn ghost small" id="refresh-history">Refresh</button>
+      </div>
+      <div id="history-list" class="history-list"><p class="muted small">Loading…</p></div>
+    </section>
   </main>
 
   <footer class="footer">
     <span>Mutante &middot; built for the Fireworks Ultra-fast Buildathon</span>
-    <span class="muted">Runs user code only in temporary directories with timeouts. No network sandbox by default — see README.</span>
+    <span class="muted">Docker sandbox optional &middot; local mode runs in temp copies with timeouts.</span>
   </footer>
 
+  <script src="/static/render.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>

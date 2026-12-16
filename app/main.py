@@ -2,31 +2,40 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 import threading
-import time
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, AsyncIterator
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from .runner import AnalysisError, analyze
+from . import github_integration
+from .config import env_str
+from .errors import AnalysisError
+from .jobs import JobManager
+from .runner import analyze
+from .sandbox import get_sandbox
+from .security import get_rate_limiter
+from .store import JobStore, get_store
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
+VERSION = "0.2.0"
 
 app = FastAPI(
     title="Mutante",
-    description="Mutation testing reports for Python repos",
-    version="0.1.0",
+    description="Mutation testing reports for Python and JavaScript repos",
+    version=VERSION,
 )
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
-JOBS: dict[str, dict[str, Any]] = {}
-JOBS_LOCK = threading.Lock()
+_manager: JobManager | None = None
+_manager_lock = threading.Lock()
 
 
 class AnalyzeRequest(BaseModel):
@@ -34,6 +43,66 @@ class AnalyzeRequest(BaseModel):
     sample: bool = False
     max_mutants: int | None = Field(default=None, ge=1, le=40)
     timeout_per_mutant: int | None = Field(default=None, ge=1, le=60)
+    operators: list[str] | None = None
+    use_coverage: bool | None = None
+    synth: bool | None = None
+    sandbox: str | None = None
+
+
+class PRReviewRequest(BaseModel):
+    job_id: str
+    pr: str
+    dry_run: bool = True
+    create_issue: bool = False
+
+
+def _store() -> JobStore:
+    return get_store()
+
+
+def _execute_job(
+    job_id: str, payload: dict[str, Any], cancel_event: threading.Event
+) -> dict[str, Any]:
+    store = _store()
+
+    def progress(stage: str, message: str, done: int, total: int) -> None:
+        store.update_job(
+            job_id,
+            stage=stage,
+            message=message,
+            progress={"done": done, "total": total},
+        )
+
+    operators = payload.get("operators")
+    return analyze(
+        url=payload.get("url", ""),
+        progress=progress,
+        max_mutants=payload.get("max_mutants"),
+        timeout_per_mutant=payload.get("timeout_per_mutant"),
+        sample=bool(payload.get("sample")),
+        operators=set(operators) if operators else None,
+        use_coverage=payload.get("use_coverage"),
+        cancel_event=cancel_event,
+        synth_enabled=payload.get("synth"),
+        sandbox_backend=payload.get("sandbox"),
+    )
+
+
+def get_manager() -> JobManager:
+    global _manager
+    with _manager_lock:
+        if _manager is None:
+            _manager = JobManager(_store(), _execute_job)
+            _manager.start()
+        return _manager
+
+
+def reset_manager() -> None:
+    global _manager
+    with _manager_lock:
+        if _manager is not None:
+            _manager.shutdown()
+        _manager = None
 
 
 @app.get("/")
@@ -42,99 +111,158 @@ def index() -> FileResponse:
 
 
 @app.get("/api/health")
-def health() -> dict[str, str]:
-    return {"status": "ok"}
-
-
-def _update_job(job_id: str, **fields: Any) -> None:
-    with JOBS_LOCK:
-        job = JOBS.get(job_id)
-        if job:
-            job.update(fields)
-            job["updated_at"] = time.time()
-
-
-def _progress_for(job_id: str):
-    def progress(stage: str, message: str, done: int, total: int) -> None:
-        _update_job(
-            job_id,
-            stage=stage,
-            message=message,
-            progress={"done": done, "total": total},
-        )
-
-    return progress
-
-
-def _run_job(job_id: str, request: AnalyzeRequest) -> None:
-    _update_job(
-        job_id, status="running", stage="starting", message="Starting analysis…"
-    )
-    try:
-        result = analyze(
-            url=request.url,
-            progress=_progress_for(job_id),
-            max_mutants=request.max_mutants,
-            timeout_per_mutant=request.timeout_per_mutant,
-            sample=request.sample,
-        )
-        _update_job(
-            job_id,
-            status="done",
-            stage="done",
-            result=result,
-            message="Analysis complete.",
-        )
-    except AnalysisError as exc:
-        _update_job(
-            job_id,
-            status="error",
-            stage="error",
-            message=exc.message,
-            error=exc.message,
-            error_output=exc.output,
-        )
-    except Exception as exc:  # noqa: BLE001
-        _update_job(
-            job_id,
-            status="error",
-            stage="error",
-            message="Unexpected error while analyzing the repository.",
-            error=f"{type(exc).__name__}: {exc}",
-        )
+def health() -> dict[str, Any]:
+    manager = get_manager()
+    return {
+        "status": "ok",
+        "version": VERSION,
+        "sandbox": get_sandbox().describe(),
+        "queue": manager.stats(),
+    }
 
 
 @app.post("/api/analyze")
-def create_analysis(request: AnalyzeRequest) -> dict[str, str]:
+def create_analysis(request: AnalyzeRequest, http_request: Request) -> dict[str, Any]:
     if not request.sample and not request.url.strip():
         raise HTTPException(
             status_code=400,
             detail="Provide a public GitHub URL or select the sample repo.",
         )
+    limit_raw = env_str("MUTANTE_RATE_LIMIT", "20")
+    if limit_raw != "0":
+        client = http_request.client.host if http_request.client else "unknown"
+        allowed, retry_after = get_rate_limiter().allow(client)
+        if not allowed:
+            raise HTTPException(
+                status_code=429,
+                detail="Too many analysis requests. Try again shortly.",
+                headers={"Retry-After": str(max(1, int(retry_after)))},
+            )
+    store = _store()
+    store.cleanup_expired()
     job_id = uuid.uuid4().hex[:10]
-    now = time.time()
-    with JOBS_LOCK:
-        JOBS[job_id] = {
-            "id": job_id,
-            "status": "queued",
-            "stage": "queued",
-            "message": "Queued…",
-            "progress": {"done": 0, "total": 0},
-            "created_at": now,
-            "updated_at": now,
-            "result": None,
-            "error": None,
-            "error_output": "",
-        }
-    thread = threading.Thread(target=_run_job, args=(job_id, request), daemon=True)
-    thread.start()
+    payload = request.model_dump()
+    store.create_job(job_id, payload=payload)
+    manager = get_manager()
+    position = manager.submit(job_id, payload)
+    if position > 1:
+        store.update_job(
+            job_id,
+            message=f"Queued (position {position})…",
+        )
     return {"job_id": job_id}
+
+
+@app.get("/api/jobs")
+def list_jobs(limit: int = Query(default=20, ge=1, le=100)) -> dict[str, Any]:
+    return {"jobs": _store().list_jobs(limit=limit)}
 
 
 @app.get("/api/jobs/{job_id}")
 def get_job(job_id: str) -> dict[str, Any]:
-    with JOBS_LOCK:
-        job = JOBS.get(job_id)
-        if not job:
-            raise HTTPException(status_code=404, detail="Job not found")
-        return dict(job)
+    job = _store().get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    manager = get_manager()
+    position = manager.queue_position(job_id)
+    if position is not None:
+        job["queue_position"] = position
+    return job
+
+
+@app.post("/api/jobs/{job_id}/cancel")
+def cancel_job(job_id: str) -> dict[str, Any]:
+    manager = get_manager()
+    if _store().get_job(job_id, include_result=False) is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+    cancelled = manager.cancel(job_id)
+    job = _store().get_job(job_id)
+    return {"cancelled": cancelled, "job": job}
+
+
+@app.get("/api/jobs/{job_id}/killing-tests")
+def download_killing_tests(job_id: str) -> Response:
+    job = _store().get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    result = job.get("result") or {}
+    content = result.get("killing_tests") or "# No verified killing tests were generated.\n"
+    return Response(
+        content=content,
+        media_type="text/x-python",
+        headers={
+            "Content-Disposition": (f'attachment; filename="mutante-killing-tests-{job_id}.py"')
+        },
+    )
+
+
+@app.get("/api/jobs/{job_id}/events")
+async def job_events(job_id: str, request: Request) -> StreamingResponse:
+    store = _store()
+    if store.get_job(job_id, include_result=False) is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+    try:
+        last_id = int(request.headers.get("last-event-id") or "0")
+    except ValueError:
+        last_id = 0
+
+    async def stream() -> AsyncIterator[str]:
+        nonlocal last_id
+        terminal_sent = False
+        while True:
+            events = store.get_events(job_id, after_id=last_id)
+            for event in events:
+                last_id = int(event["id"])
+                data = json.dumps(event["data"])
+                yield f"id: {last_id}\nevent: {event['type']}\ndata: {data}\n\n"
+            job = store.get_job(job_id, include_result=False)
+            if job is None:
+                break
+            if job["status"] in {"done", "error", "cancelled"} and not events:
+                if not terminal_sent:
+                    yield (f"event: done\ndata: {json.dumps(job)}\n\n")
+                    terminal_sent = True
+                break
+            if await request.is_disconnected():
+                break
+            await asyncio.sleep(0.15)
+
+    return StreamingResponse(
+        stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@app.post("/api/github/pr-review")
+def github_pr_review(request: PRReviewRequest) -> dict[str, Any]:
+    job = _store().get_job(request.job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    result = job.get("result")
+    if not result:
+        raise HTTPException(status_code=400, detail="Job has no completed result")
+    try:
+        response = github_integration.post_pr_review(result, request.pr, dry_run=request.dry_run)
+        if request.create_issue and not request.dry_run:
+            owner, repo, _number = github_integration.parse_pr_ref(request.pr)
+            issue = github_integration.create_issue(result, f"{owner}/{repo}", dry_run=False)
+            response["issue"] = issue
+        return response
+    except github_integration.GitHubError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.message) from exc
+    except AnalysisError as exc:
+        raise HTTPException(status_code=400, detail=exc.message) from exc
+
+
+def run() -> None:  # pragma: no cover - uvicorn entry point
+    import uvicorn  # noqa: PLC0415
+
+    uvicorn.run(
+        "app.main:app",
+        host=env_str("HOST", "0.0.0.0"),
+        port=int(env_str("PORT", "8000")),
+    )
+
+
+__all__ = ["app", "get_manager", "reset_manager"]

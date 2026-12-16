@@ -1,5 +1,3 @@
-const $ = (id) => document.getElementById(id);
-
 const form = $("analyze-form");
 const urlInput = $("repo-url");
 const analyzeBtn = $("analyze-btn");
@@ -7,23 +5,18 @@ const sampleBtn = $("sample-btn");
 const progressPanel = $("progress-panel");
 const errorPanel = $("error-panel");
 const results = $("results");
+const cancelBtn = $("cancel-btn");
 
 let pollTimer = null;
+let eventSource = null;
+let currentJobId = null;
 let currentResult = null;
-
-function esc(value) {
-  return String(value ?? "")
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
-}
 
 function setBusy(busy) {
   analyzeBtn.disabled = busy;
   sampleBtn.disabled = busy;
   analyzeBtn.textContent = busy ? "Analyzing…" : "Analyze repo";
+  cancelBtn.classList.toggle("hidden", !busy);
 }
 
 function resetPanels() {
@@ -63,80 +56,33 @@ function showError(job) {
   }
 }
 
-function renderDiff(diffText) {
-  const lines = (diffText || "").split("\n");
-  return lines
-    .map((line) => {
-      let cls = "ctx";
-      if (line.startsWith("+++") || line.startsWith("---") || line.startsWith("@@")) cls = "meta";
-      else if (line.startsWith("+")) cls = "add";
-      else if (line.startsWith("-")) cls = "del";
-      return `<span class="${cls}">${esc(line)}</span>`;
-    })
-    .join("");
+function stopStreaming() {
+  if (pollTimer) clearInterval(pollTimer);
+  pollTimer = null;
+  if (eventSource) eventSource.close();
+  eventSource = null;
 }
 
-function survivorCard(m) {
-  return `
-    <article class="panel mutant-card">
-      <div class="mutant-head">
-        <span class="mutant-id">${esc(m.id)}</span>
-        <span class="mutant-loc">${esc(m.file)}:${esc(m.line)}</span>
-        <span class="op-badge">${esc(m.operator_label)}</span>
-        <span class="confidence">confidence: ${esc(m.confidence)}${m.reason === "timeout" ? " · timeout" : ""}</span>
-      </div>
-      <div class="mutant-body">
-        <div class="change-pill">
-          <span>${esc(m.before.trim())}</span><span class="arrow">→</span><span class="after">${esc(m.after.trim())}</span>
-        </div>
-        <p class="explanation">${esc(m.explanation)}</p>
-        <pre class="diff">${renderDiff(m.diff)}</pre>
-        <div class="test-block">
-          <div class="test-head">
-            <h3>Test that kills it</h3>
-            <button type="button" class="ghost small copy-btn" data-copy="${esc(m.suggested_test)}">Copy test</button>
-          </div>
-          <pre class="code">${esc(m.suggested_test)}</pre>
-        </div>
-      </div>
-    </article>
-  `;
-}
-
-function renderResult(result) {
-  currentResult = result;
-  const { summary } = result;
-  $("score-value").textContent = `${summary.score}%`;
-  $("score-fraction").textContent = `${summary.killed} / ${summary.total} killed`;
-  $("score-verdict").textContent = summary.verdict;
-  $("repo-meta").textContent = `${result.repo_url} · baseline passed in ${result.baseline.duration_s}s · total ${result.duration_s}s`;
-  $("stat-total").textContent = summary.total;
-  $("stat-killed").textContent = summary.killed;
-  $("stat-survived").textContent = summary.survived;
-
-  const survivors = result.mutants.filter((m) => m.status === "survived");
-  const killed = result.mutants.filter((m) => m.status !== "survived");
-
-  $("survivors-list").innerHTML = survivors.length
-    ? survivors.map(survivorCard).join("")
-    : `<div class="panel"><p class="muted">No survivors — every injected mutation was caught by your suite. 🎉</p></div>`;
-
-  $("killed-summary").textContent = `Killed mutants (${killed.length})`;
-  $("killed-list").innerHTML = killed
-    .map(
-      (m) => `
-      <div class="killed-row">
-        <span class="ok">✓</span>
-        <span>${esc(m.id)}</span>
-        <span class="where">${esc(m.file)}:${esc(m.line)}</span>
-        <span>${esc(m.before.trim())} → ${esc(m.after.trim())}</span>
-      </div>`
-    )
-    .join("");
-
-  progressPanel.classList.add("hidden");
-  results.classList.remove("hidden");
-  window.scrollTo({ top: 0, behavior: "smooth" });
+async function finishJob(jobId) {
+  stopStreaming();
+  try {
+    const response = await fetch(`/api/jobs/${jobId}`);
+    if (!response.ok) throw new Error("Job lookup failed");
+    const job = await response.json();
+    setBusy(false);
+    if (job.status === "done") {
+      renderResult(job.result);
+      loadHistory();
+    } else if (job.status === "cancelled") {
+      progressPanel.classList.add("hidden");
+      showError({ error: "Analysis cancelled." });
+    } else {
+      showError(job);
+    }
+  } catch (error) {
+    setBusy(false);
+    showError({ error: `Lost connection: ${error.message}` });
+  }
 }
 
 async function pollJob(jobId) {
@@ -150,11 +96,18 @@ async function pollJob(jobId) {
       pollTimer = null;
       setBusy(false);
       renderResult(job.result);
+      loadHistory();
     } else if (job.status === "error") {
       clearInterval(pollTimer);
       pollTimer = null;
       setBusy(false);
       showError(job);
+    } else if (job.status === "cancelled") {
+      clearInterval(pollTimer);
+      pollTimer = null;
+      setBusy(false);
+      progressPanel.classList.add("hidden");
+      showError({ error: "Analysis cancelled." });
     }
   } catch (error) {
     clearInterval(pollTimer);
@@ -164,8 +117,41 @@ async function pollJob(jobId) {
   }
 }
 
-async function startAnalysis(payload) {
+function startPolling(jobId) {
   if (pollTimer) clearInterval(pollTimer);
+  pollTimer = setInterval(() => pollJob(jobId), 1000);
+  pollJob(jobId);
+}
+
+function startStreaming(jobId) {
+  if (!window.EventSource) {
+    startPolling(jobId);
+    return;
+  }
+  try {
+    eventSource = new EventSource(`/api/jobs/${jobId}/events`);
+    eventSource.addEventListener("progress", (event) => {
+      try {
+        showProgress(JSON.parse(event.data));
+      } catch {
+        /* ignore malformed event */
+      }
+    });
+    eventSource.addEventListener("done", () => finishJob(jobId));
+    eventSource.onerror = () => {
+      if (eventSource) {
+        eventSource.close();
+        eventSource = null;
+      }
+      startPolling(jobId);
+    };
+  } catch {
+    startPolling(jobId);
+  }
+}
+
+async function startAnalysis(payload) {
+  stopStreaming();
   resetPanels();
   setBusy(true);
   showProgress({ stage: "queued", status: "queued", message: "Submitting…", progress: { done: 0, total: 0 } });
@@ -177,23 +163,52 @@ async function startAnalysis(payload) {
     });
     const data = await response.json();
     if (!response.ok) throw new Error(data.detail || "Could not start analysis");
-    pollTimer = setInterval(() => pollJob(data.job_id), 600);
-    pollJob(data.job_id);
+    currentJobId = data.job_id;
+    startStreaming(data.job_id);
+    loadHistory();
   } catch (error) {
     setBusy(false);
     showError({ error: error.message });
   }
 }
 
+function buildPayload(extra = {}) {
+  const payload = { ...extra };
+  const maxMutants = Number($("max-mutants").value);
+  const timeout = Number($("timeout-per-mutant").value);
+  if (maxMutants >= 1) payload.max_mutants = maxMutants;
+  if (timeout >= 1) payload.timeout_per_mutant = timeout;
+  if ($("use-coverage").checked) payload.use_coverage = true;
+  if (!$("synth-enabled").checked) payload.synth = false;
+  return payload;
+}
+
 form.addEventListener("submit", (event) => {
   event.preventDefault();
   const url = urlInput.value.trim();
   if (!url) return;
-  startAnalysis({ url });
+  startAnalysis(buildPayload({ url }));
 });
 
 sampleBtn.addEventListener("click", () => {
-  startAnalysis({ sample: true });
+  startAnalysis(buildPayload({ sample: true }));
+});
+
+cancelBtn.addEventListener("click", async () => {
+  if (!currentJobId) return;
+  cancelBtn.disabled = true;
+  try {
+    await fetch(`/api/jobs/${currentJobId}/cancel`, { method: "POST" });
+  } catch {
+    /* polling will surface state */
+  } finally {
+    cancelBtn.disabled = false;
+  }
+});
+
+["survivor-search", "operator-filter", "confidence-filter", "survivor-sort"].forEach((id) => {
+  $(id).addEventListener("input", renderSurvivors);
+  $(id).addEventListener("change", renderSurvivors);
 });
 
 document.addEventListener("click", async (event) => {
@@ -240,3 +255,85 @@ $("export-json").addEventListener("click", () => {
   const { markdown_report, ...jsonPayload } = currentResult;
   download("mutante-report.json", JSON.stringify(jsonPayload, null, 2), "application/json");
 });
+
+$("export-tests").addEventListener("click", () => {
+  if (!currentJobId) return;
+  window.location.href = `/api/jobs/${currentJobId}/killing-tests`;
+});
+
+$("pr-preview").addEventListener("click", async () => {
+  const pr = $("pr-ref").value.trim();
+  const out = $("pr-output");
+  if (!pr || !currentJobId) {
+    out.textContent = "Run an analysis and enter a PR reference first.";
+    out.classList.remove("hidden");
+    return;
+  }
+  out.textContent = "Building preview…";
+  out.classList.remove("hidden");
+  try {
+    const response = await fetch("/api/github/pr-review", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ job_id: currentJobId, pr, dry_run: true }),
+    });
+    const data = await response.json();
+    out.textContent = JSON.stringify(data, null, 2);
+  } catch (error) {
+    out.textContent = `Preview failed: ${error.message}`;
+  }
+});
+
+async function loadHistory() {
+  const container = $("history-list");
+  try {
+    const response = await fetch("/api/jobs?limit=10");
+    if (!response.ok) throw new Error("history unavailable");
+    const data = await response.json();
+    const jobs = data.jobs || [];
+    if (!jobs.length) {
+      container.innerHTML = `<p class="muted small">No analyses yet.</p>`;
+      return;
+    }
+    container.innerHTML = jobs.map((job) => {
+      const score = job.summary?.score;
+      const scoreText = score !== undefined ? `${score}%` : "";
+      const repo = job.repo_url || job.message || "Analysis";
+      return `
+        <button type="button" class="history-row" data-job="${esc(job.id)}" data-status="${esc(job.status)}">
+          <span class="history-status ${esc(job.status)}">${esc(job.status)}</span>
+          <span class="history-repo">${esc(repo)}</span>
+          <span class="history-score">${esc(scoreText)}</span>
+          <span class="muted small">${esc(formatTime(job.created_at))}</span>
+        </button>`;
+    }).join("");
+  } catch (error) {
+    container.innerHTML = `<p class="muted small">Could not load history: ${esc(error.message)}</p>`;
+  }
+}
+
+$("history-list").addEventListener("click", async (event) => {
+  const row = event.target.closest(".history-row");
+  if (!row) return;
+  const jobId = row.getAttribute("data-job");
+  currentJobId = jobId;
+  try {
+    const response = await fetch(`/api/jobs/${jobId}`);
+    const job = await response.json();
+    if (job.status === "done" && job.result) {
+      errorPanel.classList.add("hidden");
+      progressPanel.classList.add("hidden");
+      renderResult(job.result);
+    } else {
+      showProgress(job);
+      progressPanel.classList.remove("hidden");
+      results.classList.add("hidden");
+      startStreaming(jobId);
+    }
+  } catch (error) {
+    showError({ error: error.message });
+  }
+});
+
+$("refresh-history").addEventListener("click", loadHistory);
+loadHistory();
