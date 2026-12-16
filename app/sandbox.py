@@ -239,7 +239,7 @@ class DockerSandbox(BaseSandbox):
             "-w",
             "/workspace",
             "-e",
-            "PYTHONPATH=/workspace",
+            "PYTHONPATH=/workspace:/workspace/.mutante-deps",
             "-e",
             "PYTHONDONTWRITEBYTECODE=1",
             self.image,

@@ -39,9 +39,7 @@ class LLMClient:
         self.base_url = (base_url or env_str("FIREWORKS_BASE_URL", DEFAULT_BASE_URL)).rstrip("/")
         self.timeout = timeout if timeout is not None else float(env_int("MUTANTE_LLM_TIMEOUT", 15))
         self.max_calls = (
-            max_calls
-            if max_calls is not None
-            else env_int("MUTANTE_LLM_MAX_CALLS", 6, 0, 100)
+            max_calls if max_calls is not None else env_int("MUTANTE_LLM_MAX_CALLS", 6, 0, 100)
         )
         self.calls = 0
         self._transport = transport
@@ -282,17 +280,23 @@ def _enclosing_function(source: str, line: int) -> str | None:
     return best[1] if best else None
 
 
-def _parse_enhancement(data: dict[str, Any]) -> dict[str, Any]:
+def _parse_enhancement(data: dict[str, Any], language: str = "python") -> dict[str, Any]:
     explanation = data.get("explanation")
     suggested_test = data.get("suggested_test")
     if not isinstance(explanation, str) or not explanation.strip():
         raise LLMError("LLM explanation missing")
-    if not isinstance(suggested_test, str) or "def test_" not in suggested_test:
-        raise LLMError("LLM suggested_test invalid")
-    try:
-        ast.parse(suggested_test)
-    except SyntaxError as exc:
-        raise LLMError("LLM suggested_test is not valid Python") from exc
+    if language == "javascript":
+        if not isinstance(suggested_test, str) or "test(" not in suggested_test:
+            raise LLMError("LLM suggested_test invalid")
+        if "node:test" not in suggested_test:
+            raise LLMError("LLM suggested_test must use node:test")
+    else:
+        if not isinstance(suggested_test, str) or "def test_" not in suggested_test:
+            raise LLMError("LLM suggested_test invalid")
+        try:
+            ast.parse(suggested_test)
+        except SyntaxError as exc:
+            raise LLMError("LLM suggested_test is not valid Python") from exc
     return {
         "explanation": explanation.strip(),
         "suggested_test": suggested_test.strip() + "\n",
@@ -300,11 +304,20 @@ def _parse_enhancement(data: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def enhance_survivor(mutant: dict[str, Any], client: LLMClient) -> dict[str, Any]:
+def enhance_survivor(
+    mutant: dict[str, Any], client: LLMClient, language: str = "python"
+) -> dict[str, Any]:
+    if language == "javascript":
+        test_rule = (
+            "The test must be valid JavaScript using node:test and node:assert/strict "
+            "matching the repository's module system."
+        )
+    else:
+        test_rule = "The test must be valid Python pytest code."
     system_prompt = (
-        "You explain surviving mutation testing mutants and write one pytest test "
-        "that kills the mutant. Return strict JSON with keys 'explanation' and "
-        "'suggested_test'. The test must be valid Python pytest code."
+        "You explain surviving mutation testing mutants and write one test that "
+        "kills the mutant. Return strict JSON with keys 'explanation' and "
+        f"'suggested_test'. {test_rule}"
     )
     user_prompt = json.dumps(
         {
@@ -314,10 +327,11 @@ def enhance_survivor(mutant: dict[str, Any], client: LLMClient) -> dict[str, Any
             "after": mutant.get("after"),
             "diff": mutant.get("diff"),
             "function": mutant.get("func_name"),
+            "language": language,
         }
     )
     data = client.chat_json(system_prompt, user_prompt)
-    return _parse_enhancement(data)
+    return _parse_enhancement(data, language)
 
 
 def refine_killing_test(
@@ -325,12 +339,17 @@ def refine_killing_test(
     previous_test: str,
     verification: dict[str, Any],
     client: LLMClient,
+    language: str = "python",
 ) -> dict[str, Any]:
+    if language == "javascript":
+        test_rule = "The test must be valid JavaScript using node:test and node:assert/strict."
+    else:
+        test_rule = "The test must be valid Python pytest code."
     system_prompt = (
-        "You repair a pytest test for mutation testing. The test must pass on the "
+        "You repair a test for mutation testing. The test must pass on the "
         "original code and fail on the mutated code. Use the verification feedback "
         "to fix it. Return strict JSON with keys 'explanation' and "
-        "'suggested_test'. The test must be valid Python pytest code."
+        f"'suggested_test'. {test_rule}"
     )
     user_prompt = json.dumps(
         {
@@ -340,6 +359,7 @@ def refine_killing_test(
             "after": mutant.get("after"),
             "diff": mutant.get("diff"),
             "function": mutant.get("func_name"),
+            "language": language,
             "previous_test": previous_test,
             "passed_on_original": verification.get("passed_on_original"),
             "failed_on_mutant": verification.get("failed_on_mutant"),
@@ -348,7 +368,7 @@ def refine_killing_test(
         }
     )
     data = client.chat_json(system_prompt, user_prompt)
-    return _parse_enhancement(data)
+    return _parse_enhancement(data, language)
 
 
 def llm_enabled() -> bool:

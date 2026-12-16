@@ -12,6 +12,7 @@ def test_sample_repo_has_obvious_survivor():
     )
     summary = result["summary"]
     assert result["baseline"]["passed"] is True
+    assert result["dependencies"]["skipped"] == "no dependency manifest"
     assert summary["total"] >= 10
     assert summary["survived"] >= 1
     assert 0 <= summary["score"] <= 100

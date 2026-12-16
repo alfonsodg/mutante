@@ -90,6 +90,7 @@ def test_docker_sandbox_builds_hardened_command(tmp_path, monkeypatch):
     assert "--pids-limit" in joined
     assert "--read-only" in joined
     assert "--security-opt no-new-privileges" in joined
+    assert "PYTHONPATH=/workspace:/workspace/.mutante-deps" in joined
     assert "python" in docker_cmd
     describe = sb.describe()
     assert describe["network"] == "none"

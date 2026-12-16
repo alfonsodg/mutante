@@ -47,6 +47,44 @@ def process(items):
     )
 
 
+def test_augassign_ifexp_and_string_operators(tmp_path):
+    source = '''
+"""Module docstring is not mutated."""
+def label(items, flag):
+    """Inner docstring."""
+    total = 0
+    for item in items:
+        total += item
+    tag = "high" if flag else "low"
+    return tag, total
+'''
+    mutants = _mutants(tmp_path, source)
+    operators = {m["operator"] for m in mutants}
+    assert {"augassign", "ifexp", "string"} <= operators
+    assert any(
+        m["operator"] == "augassign"
+        and m["before"] == "total += item"
+        and m["after"] == "total -= item"
+        for m in mutants
+    )
+    ifexp = next(m for m in mutants if m["operator"] == "ifexp")
+    assert "if flag else" in ifexp["after"]
+    strings = [m for m in mutants if m["operator"] == "string"]
+    assert strings
+    assert all(m["after"] == '""' for m in strings)
+    assert all("docstring" not in m["before"] for m in strings)
+    for mutant in mutants:
+        enriched = report.enrich_mutant(mutant)
+        assert enriched["explanation"]
+        assert enriched["confidence"] in {"high", "medium"}
+        localized, _ = report.explain(mutant, locale="es")
+        assert localized != enriched["explanation"] or mutant["operator"] not in {
+            "augassign",
+            "ifexp",
+            "string",
+        }
+
+
 def test_operator_allowlist_and_coverage_filter(tmp_path):
     source = "def f(x):\n    if x > 2:\n        return x + 1\n    return x\n"
     (tmp_path / "mod.py").write_text(source, encoding="utf-8")

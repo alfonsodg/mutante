@@ -70,6 +70,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Only mutate lines changed relative to this git ref",
     )
     analyze_parser.add_argument("--no-synth", action="store_true")
+    analyze_parser.add_argument("--no-install-deps", action="store_true")
     analyze_parser.add_argument("--sandbox", choices=["local", "docker"], default=None)
     analyze_parser.add_argument("--quiet", action="store_true")
     return parser
@@ -125,6 +126,7 @@ def run_analyze(args: argparse.Namespace) -> int:
             changed_since=args.changed_since,
             workers=args.workers,
             locale=args.locale,
+            install_deps=False if args.no_install_deps else None,
         )
     except AnalysisError as exc:
         print(f"error: {exc.message}", file=sys.stderr)

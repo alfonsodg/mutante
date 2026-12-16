@@ -26,13 +26,17 @@ def enhance_survivors(
         if clean["status"] != "survived" or enhanced_count >= max_enhance:
             continue
         try:
-            enhanced = llm.enhance_survivor(clean, client)
+            enhanced = llm.enhance_survivor(clean, client, language=adapter.name)
         except llm.LLMError as exc:
             warnings.append(f"LLM explanation skipped: {exc}")
             break
         clean.update(enhanced)
         enhanced_count += 1
-        if adapter.name == "python" and synth_enabled and enhanced.get("suggested_test"):
+        if (
+            adapter.name in {"python", "javascript"}
+            and synth_enabled
+            and enhanced.get("suggested_test")
+        ):
             _verify_with_refinement(
                 repo_dir,
                 clean,
@@ -41,6 +45,7 @@ def enhance_survivors(
                 sandbox,
                 scratch_root,
                 warnings,
+                language=adapter.name,
             )
 
 
@@ -52,6 +57,7 @@ def _verify_with_refinement(
     sandbox: BaseSandbox,
     scratch_root: Path,
     warnings: list[str],
+    language: str = "python",
 ) -> None:
     attempts = 0
     max_attempts = env_int("MUTANTE_LLM_TEST_ATTEMPTS", 3, 1, 5)
@@ -84,7 +90,9 @@ def _verify_with_refinement(
         if attempts >= max_attempts:
             break
         try:
-            refined = llm.refine_killing_test(clean, test_code, verification, client)
+            refined = llm.refine_killing_test(
+                clean, test_code, verification, client, language=language
+            )
         except llm.LLMError as exc:
             warnings.append(f"LLM test refinement skipped: {exc}")
             break

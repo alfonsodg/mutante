@@ -68,6 +68,7 @@ class AnalyzeRequest(BaseModel):
     sandbox: str | None = None
     workers: int | None = Field(default=None, ge=1, le=8)
     locale: str | None = None
+    install_deps: bool | None = None
 
 
 def _store() -> JobStore:
@@ -103,6 +104,7 @@ def _execute_job(
             workers=payload.get("workers"),
             locale=payload.get("locale"),
             ref=payload.get("ref"),
+            install_deps=payload.get("install_deps"),
         )
         try:
             history.attach_history(result, store, job_id)

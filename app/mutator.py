@@ -31,6 +31,25 @@ from .mutator_model import (
 )
 
 
+def _docstring_nodes(tree: ast.Module) -> set[int]:
+    """Return ids of string constant nodes used as docstrings."""
+    found: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(
+            node,
+            (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef),
+        ):
+            body = getattr(node, "body", [])
+            if (
+                body
+                and isinstance(body[0], ast.Expr)
+                and isinstance(body[0].value, ast.Constant)
+                and isinstance(body[0].value.value, str)
+            ):
+                found.add(id(body[0].value))
+    return found
+
+
 def _collect_file(path: Path, root: Path, source: str) -> list[Candidate]:
     rel = path.relative_to(root).as_posix()
     try:
@@ -41,6 +60,7 @@ def _collect_file(path: Path, root: Path, source: str) -> list[Candidate]:
     raw = source.encode("utf-8")
     starts = _line_starts(raw)
     candidates: list[Candidate] = []
+    docstrings = _docstring_nodes(tree)
 
     def add(
         node: ast.AST,
@@ -97,9 +117,7 @@ def _collect_file(path: Path, root: Path, source: str) -> list[Candidate]:
             if swap:
                 old_text, new_cls = swap
                 new_text = COMPARE_TEXT[new_cls]
-                start, end, between = _between(
-                    raw, starts, node.left, node.comparators[0]
-                )
+                start, end, between = _between(raw, starts, node.left, node.comparators[0])
                 replacement = _replace_token(between, old_text, new_text)
                 add(
                     node,
@@ -150,31 +168,69 @@ def _collect_file(path: Path, root: Path, source: str) -> list[Candidate]:
                     to_op=new_text,
                 )
 
+        elif isinstance(node, ast.AugAssign):
+            swap = BINOP_SWAPS.get(type(node.op))
+            if swap:
+                old_base, new_base = swap
+                old_text = old_base + "="
+                new_text = new_base + "="
+                start, end, between = _between(raw, starts, node.target, node.value)
+                replacement = _replace_token(between, old_text, new_text)
+                add(
+                    node,
+                    "augassign",
+                    start,
+                    end,
+                    replacement,
+                    next_func,
+                    next_args,
+                    from_op=old_text,
+                    to_op=new_text,
+                )
+
+        elif isinstance(node, ast.IfExp):
+            start = _offset(starts, node.lineno, node.col_offset)
+            end = _offset(starts, node.end_lineno, node.end_col_offset)
+            body_src = _segment(raw, starts, node.body)
+            test_src = _segment(raw, starts, node.test)
+            else_src = _segment(raw, starts, node.orelse)
+            replacement = f"({else_src}) if {test_src} else ({body_src})"
+            add(
+                node,
+                "ifexp",
+                start,
+                end,
+                replacement,
+                next_func,
+                next_args,
+                from_op="if/else branches",
+                to_op="swapped branches",
+            )
+
         elif isinstance(node, ast.Constant):
             value = node.value
             new_text: str | None = None
+            operator = "constant"
             if isinstance(value, bool):
                 new_text = "False" if value else "True"
             elif isinstance(value, int):
-                new_text = (
-                    "1" if value == 0 else ("0" if value == 1 else str(value + 1))
-                )
+                new_text = "1" if value == 0 else ("0" if value == 1 else str(value + 1))
             elif isinstance(value, float):
-                new_text = (
-                    "1.0"
-                    if value == 0.0
-                    else ("0.0" if value == 1.0 else str(value + 1.0))
-                )
-            if (
-                new_text is not None
-                and isinstance(value, (bool, int, float))
-                and next_func is not None
+                new_text = "1.0" if value == 0.0 else ("0.0" if value == 1.0 else str(value + 1.0))
+            elif (
+                isinstance(value, str)
+                and value
+                and len(value) <= 120
+                and id(node) not in docstrings
             ):
+                new_text = '""'
+                operator = "string"
+            if new_text is not None and next_func is not None:
                 start = _offset(starts, node.lineno, node.col_offset)
                 end = _offset(starts, node.end_lineno, node.end_col_offset)
                 add(
                     node,
-                    "constant",
+                    operator,
                     start,
                     end,
                     new_text,
@@ -297,9 +353,7 @@ def _is_test_file(path: Path, root: Path) -> bool:
     if any(part in {"tests", "test"} for part in rel_parts[:-1]):
         return True
     name = path.name
-    return (
-        name.startswith("test_") or name.endswith("_test.py") or name == "conftest.py"
-    )
+    return name.startswith("test_") or name.endswith("_test.py") or name == "conftest.py"
 
 
 def iter_python_files(root: Path) -> list[Path]:
@@ -345,11 +399,7 @@ def _select(candidates: list[Candidate], max_mutants: int) -> list[Candidate]:
 
 def apply_candidate(source: str, candidate: Candidate) -> str:
     raw = source.encode("utf-8")
-    mutated = (
-        raw[: candidate.start]
-        + candidate.replacement.encode("utf-8")
-        + raw[candidate.end :]
-    )
+    mutated = raw[: candidate.start] + candidate.replacement.encode("utf-8") + raw[candidate.end :]
     return mutated.decode("utf-8")
 
 
@@ -426,9 +476,7 @@ def generate_mutants(
                 "line": candidate.line,
                 "col": candidate.col,
                 "operator": candidate.operator,
-                "operator_label": OPERATOR_LABELS.get(
-                    candidate.operator, candidate.operator
-                ),
+                "operator_label": OPERATOR_LABELS.get(candidate.operator, candidate.operator),
                 "before": candidate.before,
                 "after": candidate.after,
                 "diff": make_diff(candidate.source, mutated_source, candidate.file),

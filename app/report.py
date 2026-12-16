@@ -23,10 +23,13 @@ BOUNDARY_HINTS = {
 OPERATOR_HINTS = {
     "boolop": "where the two conditions disagree",
     "binop": "where the arithmetic result is asserted",
+    "augassign": "where the accumulated value is asserted",
     "constant": "where the result depends on this constant",
+    "string": "where the result or branch depends on this text",
     "not": "where the condition is false",
     "return": "where the caller asserts the returned value",
     "condition": "where the condition is false",
+    "ifexp": "where the conditional expression result is asserted",
     "loop_control": "where the loop control changes behavior",
     "except_swallow": "where the exception handler has an observable effect",
     "call_swap": "where the swapped builtin changes the result",
@@ -58,7 +61,7 @@ def explain(mutant: dict[str, Any], locale: str = "en") -> tuple[str, str]:
     if i18n.normalize_locale(locale) == "es":
         localized = i18n.explanation_es(op, before, after, where, extra)
         if localized is not None:
-            confidence = "medium" if op in {"constant", "return", "llm"} else "high"
+            confidence = "medium" if op in {"constant", "return", "llm", "string"} else "high"
             return localized, confidence
     if op == "compare":
         hint = BOUNDARY_HINTS.get((extra.get("from_op"), extra.get("to_op")), "the boundary case")
@@ -79,10 +82,28 @@ def explain(mutant: dict[str, Any], locale: str = "en") -> tuple[str, str]:
             "The arithmetic result on this path is never asserted."
         )
         confidence = "high"
+    elif op == "augassign":
+        text = (
+            f"All tests still pass when `{before}` becomes `{after}` at {where}. "
+            "The accumulated value is never asserted on this path."
+        )
+        confidence = "high"
+    elif op == "ifexp":
+        text = (
+            f"All tests still pass when the conditional expression branches are swapped "
+            f"at {where}. No test distinguishes the true and false branches."
+        )
+        confidence = "high"
     elif op == "constant":
         text = (
             f"All tests still pass when `{before}` is replaced by `{after}` at {where}. "
             "The assertions do not depend on this value, or the case that distinguishes them is missing."
+        )
+        confidence = "medium"
+    elif op == "string":
+        text = (
+            f"All tests still pass when the string literal `{before}` becomes `{after}` "
+            f"at {where}. No assertion or branch depends on this text."
         )
         confidence = "medium"
     elif op == "not":
@@ -234,6 +255,33 @@ def suggest_test(mutant: dict[str, Any]) -> str:
         body = (
             f"    result = {name}(...)  # TODO: inputs reaching line {line}\n"
             f"    assert result == ...  # TODO: expected value under `{before}`"
+        )
+    elif op == "augassign":
+        comment = (
+            f"# Mutant at line {line}: `{before}` -> `{after}`.\n"
+            "# Assert the accumulated value after this assignment."
+        )
+        body = (
+            f"    result = {name}(...)  # TODO: inputs reaching line {line}\n"
+            f"    assert result == ...  # TODO: expected value under `{before}`"
+        )
+    elif op == "ifexp":
+        comment = (
+            f"# Mutant at line {line}: branches of the conditional expression swapped.\n"
+            "# Exercise both branches and assert each returned value."
+        )
+        body = (
+            f"    result = {name}(...)  # TODO: input for each branch\n"
+            f"    assert result == ...  # expected value under `{before}`"
+        )
+    elif op == "string":
+        comment = (
+            f"# Mutant at line {line}: `{before}` -> `{after}`.\n"
+            "# Assert the text or branch that depends on this literal."
+        )
+        body = (
+            f"    result = {name}(...)  # TODO: inputs reaching line {line}\n"
+            f"    assert result == ...  # expected value under `{before}`"
         )
     elif op == "constant":
         comment = (

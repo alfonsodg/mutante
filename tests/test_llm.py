@@ -152,6 +152,37 @@ def test_enhance_survivor_validates_schema():
         llm.enhance_survivor(mutant, bad)
 
 
+def test_enhance_survivor_accepts_javascript_node_test():
+    mutant = {
+        "file": "pricing.js",
+        "line": 2,
+        "before": ">",
+        "after": ">=",
+        "diff": "--- a/pricing.js\n+++ b/pricing.js\n",
+        "func_name": "applyDiscount",
+    }
+    good = {
+        "explanation": "Boundary at day 30 is untested.",
+        "suggested_test": (
+            'import test from "node:test";\n'
+            'import assert from "node:assert/strict";\n'
+            'test("boundary", () => { assert.equal(1, 1); });\n'
+        ),
+    }
+    client = _client(lambda request: _response(json.dumps(good)))
+    enhanced = llm.enhance_survivor(mutant, client, language="javascript")
+    assert enhanced["llm_enhanced"] is True
+    assert "node:test" in enhanced["suggested_test"]
+
+    bad = _client(
+        lambda request: _response(
+            json.dumps({"explanation": "x", "suggested_test": "def test_x(): pass"})
+        )
+    )
+    with pytest.raises(llm.LLMError):
+        llm.enhance_survivor(mutant, bad, language="javascript")
+
+
 def test_default_model_id_is_pinned_1214():
     assert llm.DEFAULT_MODEL == "accounts/fireworks/models/deepseek-v4p1-flash-1214"
 

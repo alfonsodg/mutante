@@ -67,6 +67,19 @@ EXPLANATIONS_ES: dict[str, str] = {
         "Todas las pruebas siguen pasando cuando `{before}` cambia a `{after}` en {where}. "
         "El resultado aritmético de esta ruta nunca se comprueba."
     ),
+    "augassign": (
+        "Todas las pruebas siguen pasando cuando `{before}` se convierte en `{after}` "
+        "en {where}. El valor acumulado nunca se comprueba en esta ruta."
+    ),
+    "ifexp": (
+        "Todas las pruebas siguen pasando cuando se intercambian las ramas de la "
+        "expresión condicional en {where}. Ninguna prueba distingue la rama verdadera "
+        "de la falsa."
+    ),
+    "string": (
+        "Todas las pruebas siguen pasando cuando la cadena `{before}` se convierte en "
+        "`{after}` en {where}. Ninguna aserción ni rama depende de este texto."
+    ),
     "constant": (
         "Todas las pruebas siguen pasando cuando `{before}` se sustituye por `{after}` "
         "en {where}. Las aserciones no dependen de este valor o falta el caso que los distingue."

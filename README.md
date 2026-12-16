@@ -9,10 +9,13 @@ suite against every mutant in an isolated copy, and returns an actionable report
 - **Mutation score**, verdict and per-operator statistics.
 - **Surviving mutants** with `file:line`, a unified diff, and a plain-language
   explanation plus equivalent-mutant hints.
-- **Verified killing tests**: deterministic synthesis covers all Python AST
-  operators (using existing call templates and boundary inference), with
-  generated tests that pass on the original and
-  fail on the mutant, exportable as a runnable pytest file.
+- **Verified killing tests**: deterministic synthesis covers Python AST
+  operators and JavaScript/TypeScript mutants (using existing call templates
+  and boundary inference), with generated tests that pass on the original and
+  fail on the mutant, exportable as runnable pytest or `node:test` files.
+- **Automatic dependencies**: installs missing Python requirements
+  (`requirements.txt` / `pyproject.toml`) and npm packages before the baseline
+  run, with safe flags and a warning-only failure mode.
 - **Optional Fireworks/Nexus LLM mutants** with rationale and LLM explanations.
 - **Iterated verified killing tests**: LLM-suggested tests are verified and
   refined using failure feedback until they pass on the original and fail on
@@ -73,17 +76,25 @@ python3 scripts/ui_check.py
 1. **Ingest** — validates a public `github.com` URL, shallow-clones it with
    submodules/LFS disabled, and enforces repository size and file limits.
 2. **Detect & baseline** — auto-detects Python (`pytest`) or JavaScript/TypeScript
-   (`node --test`, Jest or Vitest). A red or timed-out baseline stops the run.
+   (`node --test`, Jest or Vitest). Missing Python or npm dependencies are
+   installed into a repo-local directory first (`MUTANTE_INSTALL_DEPS`,
+   default on); install failures warn and let the baseline report the error.
+   A red or timed-out baseline stops the run.
 3. **Mutate** — generates single-edit mutants with these Python AST operators:
    - comparison boundaries: `>` <-> `>=`, `<` <-> `<=`, `==` <-> `!=`,
      `in` <-> `not in`, `is` <-> `is not`
    - boolean logic: `and` <-> `or`
-   - arithmetic: `+` <-> `-`, `*` <-> `/`
-   - constants: booleans, `0` <-> `1`, numbers `n` -> `n + 1`
+   - arithmetic: `+` <-> `-`, `*` <-> `/`, augmented `+=` <-> `-=`
+   - constants: booleans, `0` <-> `1`, numbers `n` -> `n + 1`, strings -> `""`
    - negation removal, condition negation, `break`/`continue` swap
+   - conditional expression branch swap (`a if c else b` -> `b if c else a`)
    - exception swallowing (`except` body -> `pass`)
    - call swap: `min`/`max`, `any`/`all`
    - return value removal (`return value` -> `return None`)
+
+   JavaScript/TypeScript mutations cover comparisons, boolean/arithmetic
+   operators, boolean/numeric/string constants, negation, return values and
+   `Math.max`/`Math.min` or `Math.floor`/`Math.ceil` call swaps.
 
    Optional `MUTANTE_OPERATORS` / `--operators` allowlists operators, and
    coverage-guided selection restricts mutants to executed lines. The default
@@ -96,7 +107,7 @@ python3 scripts/ui_check.py
    `killed / (total - errors)`; timeouts count as valid but not killed. A
    failed baseline is retried once; a pass on retry flags a flaky suite.
 5. **Synthesize & report** — survivors are enriched with explanations,
-   equivalent-mutant hints and verified killing tests. Python comparison
+   equivalent-mutant hints and verified killing tests. Python and JavaScript
    survivors are probed on both original and mutated copies before a test is
    marked `test_verified`. Markdown, JSON and test exports are available,
    including an executive summary and comparison with the previous run.
@@ -144,6 +155,12 @@ Two execution backends are available (`MUTANTE_SANDBOX=local|docker`):
   repositories and drive the Docker sandbox. The live instance at
   <https://mutante.apulab.info> runs with the Docker sandbox enabled.
 
+Dependency bootstrap runs before the sandbox step with a sanitized environment,
+a bounded timeout, pip `--only-binary=:all:` (no source builds) and npm
+`--ignore-scripts`. Installed trees are hardlinked or copied into mutant
+checkouts so tests see them without paying a full copy per mutant. Disable it
+with `MUTANTE_INSTALL_DEPS=0` or `--no-install-deps`.
+
 ## CLI and GitHub Action
 
 ```bash
@@ -188,8 +205,9 @@ automatically passes `--changed-since` with the base ref unless
 | `GET` | `/` | Web UI |
 
 `/api/analyze` accepts optional `max_mutants` (1-40), `timeout_per_mutant`
-(1-60), `operators`, `use_coverage`, `synth`, `sandbox`, `workers` (1-8) and
-`locale` (`en`/`es`). Jobs are stored in SQLite (`MUTANTE_DB_PATH`) and survive
+(1-60), `operators`, `use_coverage`, `synth`, `sandbox`, `workers` (1-8),
+`locale` (`en`/`es`) and `install_deps`. Jobs are stored in SQLite
+(`MUTANTE_DB_PATH`) and survive
 restarts. Completed jobs expire after `MUTANTE_JOB_TTL_HOURS`. Analysis requests
 are rate limited per client (`MUTANTE_RATE_LIMIT`, `0` disables) and capped per
 client by `MUTANTE_MAX_ACTIVE_PER_CLIENT`. Responses include security headers
@@ -245,6 +263,9 @@ See `.env.example` for the full list. Common variables:
 | `MUTANTE_SANDBOX` | `local` | `local` or `docker` |
 | `MUTANTE_USE_COVERAGE` | `0` | Restrict mutants to covered lines |
 | `MUTANTE_SYNTH_ENABLED` | `1` | Verify killing tests for survivors |
+| `MUTANTE_INSTALL_DEPS` | `1` | Install missing Python/npm dependencies |
+| `MUTANTE_INSTALL_TIMEOUT` | `120` | Seconds allowed for dependency install |
+| `MUTANTE_PIP_BINARY_ONLY` | `1` | Install pip wheels only (no sdists) |
 | `MUTANTE_LLM_ENABLED` | `0` | Enable Fireworks LLM mutations |
 | `MUTANTE_DB_PATH` | `data/mutante.db` | SQLite job database |
 | `MUTANTE_CACHE` | `0` | Cache killed/survived outcomes by repo hash |
@@ -272,8 +293,12 @@ JSON/Markdown results under `benchmarks/results/`.
 - **Small repos**: file cap 40, 200 KB per file, default 20 mutants. Repos with
   services, credentials or heavy dependency installs are out of scope.
 - **Local sandbox network** is not isolated; use Docker mode for hostile code.
-- **Verified tests** are deterministic for Python comparison boundary mutants;
-  other operator types keep template suggestions marked unverified.
+- **Verified tests** are deterministic for Python and JavaScript mutants when
+  an existing test call provides literal arguments; other cases keep template
+  suggestions marked unverified.
+- **Dependencies** are installed on the host with restricted flags; compiled
+  wheels must match the sandbox runtime, and install failures fall back to the
+  repository's preinstalled environment.
 - **Equivalent mutants**: survivors include `possible_equivalent` and
   `equivalent_reason` hints; review before treating one as a bug.
 - **Coverage** requires the optional `coverage` package and falls back to all
@@ -288,11 +313,13 @@ app/
   jobs.py                Bounded worker queue, cancel and queue positions
   runner.py              Clone, baseline, mutation loop, reporting
   mutator.py             Python AST operators and unified diffs
+  dependencies.py        Python/npm dependency bootstrap before baseline
   adapters/              Python and JavaScript/TypeScript adapters
   sandbox.py             Local and Docker sandbox backends
   security.py            URL validation, redaction, limits, rate limit
   llm.py                 Fireworks OpenAI-compatible mutation client
-  test_synth.py          Verified killing test synthesis
+  test_synth.py          Verified killing test synthesis (dispatch)
+  js_synth.py            JavaScript node:test synthesis and verification
   github_integration.py  PR review comments and issue creation
   report.py              Explanations, tests and Markdown rendering
   cli.py                 Command-line interface

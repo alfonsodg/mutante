@@ -11,6 +11,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from .execution import link_dependencies, python_path
 from .sandbox import BaseSandbox
 
 COPY_IGNORE = shutil.ignore_patterns(
@@ -23,6 +24,7 @@ COPY_IGNORE = shutil.ignore_patterns(
     "venv",
     "env",
     "node_modules",
+    ".mutante-deps",
     ".tox",
 )
 
@@ -30,7 +32,7 @@ COPY_IGNORE = shutil.ignore_patterns(
 def _test_env(repo: Path) -> dict[str, str]:
     env = os.environ.copy()
     env.pop("PYTEST_ADDOPTS", None)
-    env["PYTHONPATH"] = str(repo)
+    env["PYTHONPATH"] = python_path(repo)
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     env["GIT_TERMINAL_PROMPT"] = "0"
     return env
@@ -174,6 +176,7 @@ def _copy_repo(repo: Path, scratch_root: Path) -> Path:
     workdir = Path(tempfile.mkdtemp(prefix="synth-", dir=str(scratch_root)))
     dest = workdir / "repo"
     shutil.copytree(repo, dest, ignore=COPY_IGNORE)
+    link_dependencies(repo, dest)
     return dest
 
 
@@ -209,6 +212,10 @@ def synthesize_test(
     timeout: int = 5,
 ) -> dict[str, Any]:
     """Return test_verified, test_verification, and possibly an improved test."""
+    if Path(str(mutant.get("file", ""))).suffix in {".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx"}:
+        from . import js_synth
+
+        return js_synth.synthesize_test(repo, mutant, sandbox, scratch_root, timeout)
     fallback = {
         "test_verified": False,
         "test_verification": {
@@ -354,6 +361,18 @@ def verify_test_candidate(
     test_name_hint: str = "llm",
 ) -> dict[str, Any]:
     """Verify a candidate test passes on the original and fails on the mutant."""
+    if Path(str(mutant.get("file", ""))).suffix in {".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx"}:
+        from . import js_synth
+
+        return js_synth.verify_test_candidate(
+            repo,
+            mutant,
+            test_code,
+            sandbox,
+            scratch_root,
+            timeout=timeout,
+            test_name_hint=test_name_hint,
+        )
     test_rel = _test_rel_path(repo, f"test_mutante_{test_name_hint}.py")
     verification: dict[str, Any] = {
         "passed_on_original": False,

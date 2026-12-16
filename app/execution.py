@@ -24,8 +24,10 @@ COPY_IGNORE_NAMES = {
     "venv",
     "env",
     "node_modules",
+    ".mutante-deps",
     ".tox",
 }
+DEPENDENCY_DIRS = (".mutante-deps", "node_modules")
 
 
 def tail(text: str, limit: int = 1200) -> str:
@@ -49,13 +51,37 @@ def copy_ignore(directory: str, names: list[str]) -> set[str]:
     return ignored
 
 
+def python_path(repo: Path) -> str:
+    deps = repo / ".mutante-deps"
+    if deps.is_dir():
+        return f"{repo}{os.pathsep}{deps}"
+    return str(repo)
+
+
 def test_env(repo: Path) -> dict[str, str]:
     env = os.environ.copy()
     env.pop("PYTEST_ADDOPTS", None)
-    env["PYTHONPATH"] = str(repo)
+    env["PYTHONPATH"] = python_path(repo)
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     env["GIT_TERMINAL_PROMPT"] = "0"
     return env
+
+
+def link_dependencies(source_repo: Path, copy: Path) -> None:
+    """Expose installed dependency trees in a mutant copy without copying bytes."""
+    for name in DEPENDENCY_DIRS:
+        source = source_repo / name
+        if not source.is_dir() or (copy / name).exists():
+            continue
+        dest = copy / name
+        try:
+            shutil.copytree(source, dest, symlinks=True, copy_function=os.link)
+        except OSError:
+            shutil.rmtree(dest, ignore_errors=True)
+            try:
+                shutil.copytree(source, dest, symlinks=True)
+            except OSError:
+                shutil.rmtree(dest, ignore_errors=True)
 
 
 def mutant_command(adapter: LanguageAdapter, copy: Path) -> list[str]:
@@ -80,6 +106,7 @@ def run_mutant(
     copy = workdir / "repo"
     try:
         shutil.copytree(source_repo, copy, ignore=copy_ignore)
+        link_dependencies(source_repo, copy)
         target = resolve_inside(copy, mutant["file"])
         if target.is_symlink():
             return {

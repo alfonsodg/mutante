@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Callable
 
-from . import cache, diff_filter, enhance, flaky, history, llm, report, test_synth
+from . import cache, dependencies, diff_filter, enhance, flaky, history, llm, report, test_synth
 from .adapters import get_adapter
 from .adapters.base import LanguageAdapter
 from .config import env_bool, env_int, env_str
@@ -92,6 +92,7 @@ def analyze(
     workers: int | None = None,
     locale: str | None = None,
     ref: str | None = None,
+    install_deps: bool | None = None,
 ) -> dict[str, Any]:
     started = time.monotonic()
     max_mutants = max_mutants or env_int("MUTANTE_MAX_MUTANTS", 20, 1, 40)
@@ -144,6 +145,21 @@ def analyze(
         enforce_repo_limits(repo_dir, max_bytes, max_files)
 
         adapter = get_adapter(repo_dir)
+        progress("dependencies", "Checking repository dependencies…", 0, 0)
+        deps_meta = dependencies.install_dependencies(
+            repo_dir,
+            adapter,
+            cancel_event=cancel_event,
+            warnings=warnings,
+            enabled=install_deps,
+        )
+        if deps_meta.get("installed"):
+            progress(
+                "dependencies",
+                f"Installed dependencies with {deps_meta['manager']}.",
+                0,
+                0,
+            )
         baseline = run_baseline(repo_dir, adapter, baseline_timeout, sandbox, cancel_event)
 
         covered_lines: dict[str, set[int]] | None = None
@@ -295,7 +311,7 @@ def analyze(
                 warnings,
             )
 
-        if synth_enabled and adapter.name == "python":
+        if synth_enabled and adapter.name in {"python", "javascript"}:
             survivors = [m for m in enriched if m["status"] == "survived"]
             synth_timeout = env_int("MUTANTE_SYNTH_TIMEOUT", 5, 1, 30)
             for clean in survivors:
@@ -337,7 +353,7 @@ def analyze(
                         "passed_on_original": False,
                         "failed_on_mutant": False,
                         "attempts": 0,
-                        "reason": "test synthesis is currently available for Python repos only",
+                        "reason": "test synthesis is not available for this repository language",
                     }
 
         killed = sum(1 for m in enriched if m["status"] == "killed")
@@ -398,6 +414,7 @@ def analyze(
             "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "duration_s": round(time.monotonic() - started, 2),
             "baseline": baseline,
+            "dependencies": deps_meta,
             "sandbox": sandbox.describe(),
             "warnings": warnings,
             "coverage": coverage_meta,
@@ -422,6 +439,7 @@ def analyze(
                 "llm_enabled": llm_used,
                 "llm_cache_hit": bool(llm_stats.get("cache_hit")),
                 "mutation_cache": cache_meta,
+                "install_deps": bool(deps_meta.get("enabled")),
                 "synth_enabled": bool(synth_enabled),
                 "locale": locale,
             },
