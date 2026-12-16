@@ -83,8 +83,8 @@ def run_mutant(
         target = resolve_inside(copy, mutant["file"])
         if target.is_symlink():
             return {
-                "status": "killed",
-                "reason": "runner_error",
+                "status": "error",
+                "reason": "symlink_target",
                 "output_tail": "Refused to write through a symlink.",
             }
         target.write_text(mutant["_mutated_source"], encoding="utf-8")
@@ -94,9 +94,9 @@ def run_mutant(
             raise CancelledError()
         if result.timed_out:
             return {
-                "status": "killed",
+                "status": "timeout",
                 "reason": "timeout",
-                "output_tail": f"Timed out after {timeout}s (counted as killed).",
+                "output_tail": f"Timed out after {timeout}s.",
             }
         if result.code == 0:
             return {
@@ -104,9 +104,15 @@ def run_mutant(
                 "reason": "tests_passed",
                 "output_tail": tail(result.output, 600),
             }
+        if result.code == 1:
+            return {
+                "status": "killed",
+                "reason": "tests_failed",
+                "output_tail": tail(result.output, 600),
+            }
         return {
-            "status": "killed",
-            "reason": "tests_failed",
+            "status": "error",
+            "reason": f"runner_exit_{result.code}",
             "output_tail": tail(result.output, 600),
         }
     finally:

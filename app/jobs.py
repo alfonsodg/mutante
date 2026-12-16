@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import queue
 import threading
+import time
 from typing import Any, Callable
 
 from .config import env_int
@@ -26,6 +27,7 @@ class JobManager:
         self._lock = threading.Lock()
         self._threads: list[threading.Thread] = []
         self._stopped = False
+        self._last_cleanup = 0.0
 
     def start(self) -> None:
         if self._threads:
@@ -81,6 +83,7 @@ class JobManager:
             try:
                 job_id = self._queue.get(timeout=0.5)
             except queue.Empty:
+                self._maybe_cleanup()
                 continue
             try:
                 with self._lock:
@@ -137,6 +140,17 @@ class JobManager:
                 with self._lock:
                     self._active.pop(job_id, None)
                 self._queue.task_done()
+
+    def _maybe_cleanup(self) -> None:
+        now = time.monotonic()
+        with self._lock:
+            if now - self._last_cleanup < 60.0:
+                return
+            self._last_cleanup = now
+        try:
+            self.store.cleanup_expired()
+        except Exception:  # noqa: BLE001
+            return
 
     def _payload(self, job_id: str) -> dict[str, Any]:
         import json  # noqa: PLC0415

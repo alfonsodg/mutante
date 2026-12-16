@@ -170,6 +170,98 @@ def test_unconfigured_client_raises(monkeypatch):
         client.chat_json("s", "u")
 
 
+def test_llm_budget_caps_calls():
+    calls = []
+
+    def handler(request):
+        calls.append(1)
+        return _response('{"ok": true}')
+
+    client = llm.LLMClient(
+        api_key="k",
+        model="m",
+        base_url="https://example.invalid/v1",
+        timeout=1,
+        transport=httpx.MockTransport(handler),
+        max_calls=1,
+    )
+    assert client.chat_json("s", "u") == {"ok": True}
+    with pytest.raises(llm.LLMError, match="budget"):
+        client.chat_json("s", "u")
+    assert len(calls) == 1
+
+
+def test_generate_llm_mutants_uses_cache(tmp_path, monkeypatch):
+    llm.clear_proposal_cache()
+    monkeypatch.setenv("MUTANTE_LLM_CACHE", "1")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "mod.py").write_text("def f(x):\n    return x > 1\n", encoding="utf-8")
+    calls = []
+
+    def handler(request):
+        calls.append(1)
+        payload = {
+            "mutations": [
+                {
+                    "file": "mod.py",
+                    "find": "return x > 1",
+                    "replace": "return x >= 1",
+                    "rationale": "boundary",
+                }
+            ]
+        }
+        return _response(json.dumps(payload))
+
+    client = llm.LLMClient(
+        api_key="k",
+        model="m",
+        base_url="https://example.invalid/v1",
+        timeout=1,
+        transport=httpx.MockTransport(handler),
+    )
+    stats1 = {}
+    stats2 = {}
+    first = llm.generate_llm_mutants(repo, 2, client, stats=stats1)
+    second = llm.generate_llm_mutants(repo, 2, client, stats=stats2)
+    assert len(first) == 1
+    assert len(second) == 1
+    assert not stats1.get("cache_hit")
+    assert stats2.get("cache_hit") is True
+    assert len(calls) == 1
+
+
+def test_refine_killing_test_validates_schema():
+    mutant = {
+        "file": "pricing.py",
+        "line": 13,
+        "before": "days > 30",
+        "after": "days >= 30",
+        "diff": "--- a/pricing.py\n+++ b/pricing.py\n",
+        "func_name": "apply_discount",
+    }
+    good = _client(
+        lambda request: _response(
+            json.dumps(
+                {
+                    "explanation": "fixed boundary",
+                    "suggested_test": "def test_day_30():\n    assert False\n",
+                }
+            )
+        )
+    )
+    refined = llm.refine_killing_test(
+        mutant,
+        "def test_day_30():\n    assert True\n",
+        {"reason": "candidate test also passed on mutant"},
+        good,
+    )
+    assert refined["suggested_test"].startswith("def test_day_30")
+    bad = _client(lambda request: _response('{"explanation": "x", "suggested_test": "nope"}'))
+    with pytest.raises(llm.LLMError):
+        llm.refine_killing_test(mutant, "", {}, bad)
+
+
 def test_runner_falls_back_when_llm_fails(tmp_path, monkeypatch):
     from app import runner
 

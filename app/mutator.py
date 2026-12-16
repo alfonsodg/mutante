@@ -372,11 +372,13 @@ def generate_mutants(
     operators: set[str] | None = None,
     covered_lines: dict[str, set[int]] | None = None,
     stats: dict[str, int] | None = None,
+    changed_lines: dict[str, set[int]] | None = None,
 ) -> list[dict[str, Any]]:
     """Return serializable mutant dicts with full mutated file content attached."""
     all_candidates: list[Candidate] = []
     total_before_coverage = 0
     skipped_coverage = 0
+    skipped_diff = 0
     for path in iter_python_files(root):
         try:
             source = path.read_text(encoding="utf-8")
@@ -387,6 +389,11 @@ def generate_mutants(
             candidates = [c for c in candidates if c.operator in operators]
         total_before_coverage += len(candidates)
         rel = path.relative_to(root).as_posix()
+        if changed_lines is not None:
+            allowed_diff = changed_lines.get(rel, set())
+            kept_diff = [c for c in candidates if c.line in allowed_diff]
+            skipped_diff += len(candidates) - len(kept_diff)
+            candidates = kept_diff
         if covered_lines is not None:
             allowed_lines = covered_lines.get(rel, set())
             kept = [c for c in candidates if c.line in allowed_lines]
@@ -396,6 +403,7 @@ def generate_mutants(
     if stats is not None:
         stats["total_candidates"] = total_before_coverage
         stats["skipped_by_coverage"] = skipped_coverage
+        stats["skipped_by_diff"] = skipped_diff
 
     valid: list[Candidate] = []
     for candidate in all_candidates:

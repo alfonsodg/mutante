@@ -52,6 +52,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Comma-separated operator allowlist (e.g. compare,binop)",
     )
     analyze_parser.add_argument("--use-coverage", action="store_true")
+    analyze_parser.add_argument(
+        "--changed-since",
+        default=None,
+        help="Only mutate lines changed relative to this git ref",
+    )
     analyze_parser.add_argument("--no-synth", action="store_true")
     analyze_parser.add_argument("--sandbox", choices=["local", "docker"], default=None)
     analyze_parser.add_argument("--quiet", action="store_true")
@@ -105,6 +110,7 @@ def run_analyze(args: argparse.Namespace) -> int:
             use_coverage=True if args.use_coverage else None,
             synth_enabled=False if args.no_synth else None,
             sandbox_backend=args.sandbox,
+            changed_since=args.changed_since,
         )
     except AnalysisError as exc:
         print(f"error: {exc.message}", file=sys.stderr)

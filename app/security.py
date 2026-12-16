@@ -154,3 +154,53 @@ def reset_rate_limiter() -> None:
     global _rate_limiter
     with _rate_limiter_lock:
         _rate_limiter = None
+
+class ConcurrencyLimiter:
+    """In-memory per-client limit on simultaneously active analyses."""
+
+    def __init__(self, limit: int = 2) -> None:
+        self.limit = max(0, limit)
+        self._active: dict[str, int] = {}
+        self._lock = threading.Lock()
+
+    def acquire(self, key: str) -> bool:
+        if self.limit == 0:
+            return True
+        with self._lock:
+            current = self._active.get(key, 0)
+            if current >= self.limit:
+                return False
+            self._active[key] = current + 1
+            return True
+
+    def release(self, key: str) -> None:
+        with self._lock:
+            current = self._active.get(key, 0)
+            if current <= 1:
+                self._active.pop(key, None)
+            else:
+                self._active[key] = current - 1
+
+    def active(self, key: str) -> int:
+        with self._lock:
+            return self._active.get(key, 0)
+
+
+_concurrency_limiter: ConcurrencyLimiter | None = None
+_concurrency_lock = threading.Lock()
+
+
+def get_concurrency_limiter() -> ConcurrencyLimiter:
+    global _concurrency_limiter
+    with _concurrency_lock:
+        if _concurrency_limiter is None:
+            limit = int(os.environ.get("MUTANTE_MAX_ACTIVE_PER_CLIENT", "2"))
+            _concurrency_limiter = ConcurrencyLimiter(limit)
+        return _concurrency_limiter
+
+
+def reset_concurrency_limiter() -> None:
+    global _concurrency_limiter
+    with _concurrency_lock:
+        _concurrency_limiter = None
+

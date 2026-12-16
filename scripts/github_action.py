@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -36,6 +37,32 @@ def _pr_ref() -> str | None:
     if not number:
         return None
     return f"{repository}#{number}"
+
+
+def _incremental_ref(source: str) -> str | None:
+    if os.environ.get("INPUT_INCREMENTAL", "true").lower() == "false":
+        return None
+    if source.startswith(("http://", "https://")):
+        return None
+    base = os.environ.get("GITHUB_BASE_REF", "").strip()
+    if not base:
+        return None
+    repo_dir = source if Path(source).is_dir() else "."
+    candidates = []
+    base_sha = os.environ.get("GITHUB_BASE_SHA", "").strip()
+    if base_sha:
+        candidates.append(base_sha)
+    candidates.extend([f"origin/{base}", base])
+    for ref in candidates:
+        probe = subprocess.run(
+            ["git", "-C", repo_dir, "rev-parse", "--verify", f"{ref}^{{commit}}"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        if probe.returncode == 0:
+            return ref
+    return None
 
 
 def _post_comment(result: dict, token: str) -> None:
@@ -88,6 +115,9 @@ def main() -> int:
     sandbox = os.environ.get("INPUT_SANDBOX", "").strip()
     if sandbox:
         argv.extend(["--sandbox", sandbox])
+    incremental_ref = _incremental_ref(source)
+    if incremental_ref:
+        argv.extend(["--changed-since", incremental_ref])
 
     args = build_parser().parse_args(argv)
     code = run_analyze(args)

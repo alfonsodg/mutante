@@ -169,6 +169,67 @@ def test_rate_limit_uses_forwarded_client(tmp_path, monkeypatch):
         security.reset_rate_limiter()
 
 
+def test_security_headers_and_cross_origin_rejection(client):
+    response = client.get("/api/health")
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert response.headers["x-frame-options"] == "DENY"
+    assert "default-src 'self'" in response.headers["content-security-policy"]
+
+    blocked = client.post(
+        "/api/analyze",
+        json={"url": ""},
+        headers={"Origin": "https://evil.example"},
+    )
+    assert blocked.status_code == 403
+    same_origin = client.post(
+        "/api/analyze",
+        json={"url": ""},
+        headers={"Origin": "http://testserver"},
+    )
+    assert same_origin.status_code == 400
+
+
+def test_concurrency_limit_per_client(tmp_path, monkeypatch):
+    import threading
+
+    monkeypatch.setenv("MUTANTE_DB_PATH", str(tmp_path / "jobs.db"))
+    monkeypatch.setenv("MUTANTE_RATE_LIMIT", "0")
+    monkeypatch.setenv("MUTANTE_MAX_CONCURRENT_JOBS", "1")
+    monkeypatch.setenv("MUTANTE_MAX_ACTIVE_PER_CLIENT", "1")
+    main.reset_manager()
+    store.reset_stores()
+    security.reset_rate_limiter()
+    gate = threading.Event()
+
+    def slow_analyze(*args, **kwargs):
+        gate.wait(5)
+        raise main.AnalysisError("stopped for test")
+
+    monkeypatch.setattr(main, "analyze", slow_analyze)
+    try:
+        with TestClient(main.app) as test_client:
+            payload = {"sample": True, "max_mutants": 1}
+            first = test_client.post(
+                "/api/analyze", json=payload, headers={"X-Forwarded-For": "a.example"}
+            )
+            assert first.status_code == 200
+            time.sleep(0.4)
+            second = test_client.post(
+                "/api/analyze", json=payload, headers={"X-Forwarded-For": "a.example"}
+            )
+            assert second.status_code == 429
+            other = test_client.post(
+                "/api/analyze", json=payload, headers={"X-Forwarded-For": "b.example"}
+            )
+            assert other.status_code == 200
+            gate.set()
+    finally:
+        gate.set()
+        main.reset_manager()
+        store.reset_stores()
+        security.reset_rate_limiter()
+
+
 def test_github_pr_review_with_mock_token(client, monkeypatch):
     response = client.post(
         "/api/analyze",

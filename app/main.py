@@ -8,9 +8,15 @@ import threading
 import uuid
 from pathlib import Path
 from typing import Any, AsyncIterator
+from urllib.parse import urlparse
 
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.responses import (
+    FileResponse,
+    JSONResponse,
+    Response,
+    StreamingResponse,
+)
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -20,7 +26,11 @@ from .errors import AnalysisError
 from .jobs import JobManager
 from .runner import analyze
 from .sandbox import get_sandbox
-from .security import get_rate_limiter
+from .security import (
+    get_concurrency_limiter,
+    get_rate_limiter,
+    reset_concurrency_limiter,
+)
 from .store import JobStore, get_store
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -36,6 +46,15 @@ app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 _manager: JobManager | None = None
 _manager_lock = threading.Lock()
+_job_clients: dict[str, str] = {}
+_job_clients_lock = threading.Lock()
+
+
+def _release_job_client(job_id: str) -> None:
+    with _job_clients_lock:
+        client = _job_clients.pop(job_id, None)
+    if client is not None:
+        get_concurrency_limiter().release(client)
 
 
 class AnalyzeRequest(BaseModel):
@@ -74,18 +93,21 @@ def _execute_job(
         )
 
     operators = payload.get("operators")
-    return analyze(
-        url=payload.get("url", ""),
-        progress=progress,
-        max_mutants=payload.get("max_mutants"),
-        timeout_per_mutant=payload.get("timeout_per_mutant"),
-        sample=bool(payload.get("sample")),
-        operators=set(operators) if operators else None,
-        use_coverage=payload.get("use_coverage"),
-        cancel_event=cancel_event,
-        synth_enabled=payload.get("synth"),
-        sandbox_backend=payload.get("sandbox"),
-    )
+    try:
+        return analyze(
+            url=payload.get("url", ""),
+            progress=progress,
+            max_mutants=payload.get("max_mutants"),
+            timeout_per_mutant=payload.get("timeout_per_mutant"),
+            sample=bool(payload.get("sample")),
+            operators=set(operators) if operators else None,
+            use_coverage=payload.get("use_coverage"),
+            cancel_event=cancel_event,
+            synth_enabled=payload.get("synth"),
+            sandbox_backend=payload.get("sandbox"),
+        )
+    finally:
+        _release_job_client(job_id)
 
 
 def get_manager() -> JobManager:
@@ -103,6 +125,39 @@ def reset_manager() -> None:
         if _manager is not None:
             _manager.shutdown()
         _manager = None
+    with _job_clients_lock:
+        _job_clients.clear()
+    reset_concurrency_limiter()
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    origin = request.headers.get("origin")
+    if request.method not in {"GET", "HEAD", "OPTIONS"} and origin:
+        host = request.headers.get("host", "")
+        origin_host = urlparse(origin).netloc
+        allowed = {
+            item.strip()
+            for item in env_str("MUTANTE_ALLOWED_ORIGINS", "").split(",")
+            if item.strip()
+        }
+        if origin_host != host and origin not in allowed:
+            return JSONResponse(
+                status_code=403,
+                content={"detail": "Cross-origin request rejected."},
+            )
+    response = await call_next(request)
+    response.headers.setdefault(
+        "Content-Security-Policy",
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; "
+        "base-uri 'self'; form-action 'self'",
+    )
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    return response
 
 
 @app.get("/")
@@ -142,9 +197,9 @@ def create_analysis(request: AnalyzeRequest, http_request: Request) -> dict[str,
             status_code=400,
             detail="Provide a public GitHub URL or select the sample repo.",
         )
+    client = _client_key(http_request)
     limit_raw = env_str("MUTANTE_RATE_LIMIT", "20")
     if limit_raw != "0":
-        client = _client_key(http_request)
         allowed, retry_after = get_rate_limiter().allow(client)
         if not allowed:
             raise HTTPException(
@@ -152,18 +207,34 @@ def create_analysis(request: AnalyzeRequest, http_request: Request) -> dict[str,
                 detail="Too many analysis requests. Try again shortly.",
                 headers={"Retry-After": str(max(1, int(retry_after)))},
             )
-    store = _store()
-    store.cleanup_expired()
-    job_id = uuid.uuid4().hex[:10]
-    payload = request.model_dump()
-    store.create_job(job_id, payload=payload)
-    manager = get_manager()
-    position = manager.submit(job_id, payload)
-    if position > 1:
-        store.update_job(
-            job_id,
-            message=f"Queued (position {position})…",
+    concurrency = get_concurrency_limiter()
+    if not concurrency.acquire(client):
+        raise HTTPException(
+            status_code=429,
+            detail="Too many concurrent analyses for this client. Wait for one to finish.",
+            headers={"Retry-After": "5"},
         )
+    store = _store()
+    job_id = ""
+    try:
+        store.cleanup_expired()
+        job_id = uuid.uuid4().hex[:10]
+        payload = request.model_dump()
+        store.create_job(job_id, payload=payload)
+        with _job_clients_lock:
+            _job_clients[job_id] = client
+        manager = get_manager()
+        position = manager.submit(job_id, payload)
+        if position > 1:
+            store.update_job(
+                job_id,
+                message=f"Queued (position {position})…",
+            )
+    except Exception:
+        concurrency.release(client)
+        with _job_clients_lock:
+            _job_clients.pop(job_id, None)
+        raise
     return {"job_id": job_id}
 
 
@@ -189,7 +260,10 @@ def cancel_job(job_id: str) -> dict[str, Any]:
     manager = get_manager()
     if _store().get_job(job_id, include_result=False) is None:
         raise HTTPException(status_code=404, detail="Job not found")
+    was_pending = manager.queue_position(job_id) is not None
     cancelled = manager.cancel(job_id)
+    if cancelled and was_pending:
+        _release_job_client(job_id)
     job = _store().get_job(job_id)
     return {"cancelled": cancelled, "job": job}
 

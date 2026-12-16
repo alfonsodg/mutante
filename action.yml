@@ -37,6 +37,10 @@ inputs:
     description: Restrict mutants to covered lines (Python)
     required: false
     default: "false"
+  incremental:
+    description: On pull requests, mutate only changed lines relative to base
+    required: false
+    default: "true"
   comment:
     description: Post a review comment on the current pull request
     required: false
@@ -69,6 +73,7 @@ runs:
         INPUT_OPERATORS: ${{ inputs.operators }}
         INPUT_SANDBOX: ${{ inputs.sandbox }}
         INPUT_USE_COVERAGE: ${{ inputs.use_coverage }}
+        INPUT_INCREMENTAL: ${{ inputs.incremental }}
         INPUT_COMMENT: ${{ inputs.comment }}
         GITHUB_TOKEN: ${{ inputs.github_token }}
       run: python scripts/github_action.py

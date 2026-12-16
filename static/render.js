@@ -118,7 +118,7 @@ function renderOperatorStats(result) {
               <span class="operator-score">${esc(entry.score)}%</span>
             </div>
             <div class="bar"><div class="bar-fill" style="width:${Number(entry.score) || 0}%"></div></div>
-            <p class="muted small">${esc(entry.generated)} generated · ${esc(entry.killed)} killed · ${esc(entry.survived)} survived</p>
+            <p class="muted small">${esc(entry.generated)} generated · ${esc(entry.killed)} killed · ${esc(entry.survived)} survived${entry.timeout ? ` · ${esc(entry.timeout)} timeout` : ""}${entry.error ? ` · ${esc(entry.error)} error` : ""}</p>
           </div>`;
       }).join("")
     : `<p class="muted small">No operator statistics.</p>`;
@@ -137,7 +137,8 @@ function renderResult(result) {
   currentResult = result;
   const { summary } = result;
   $("score-value").textContent = `${summary.score}%`;
-  $("score-fraction").textContent = `${summary.killed} / ${summary.total} killed`;
+  const valid = summary.valid ?? summary.total;
+  $("score-fraction").textContent = `${summary.killed} / ${valid} valid mutants killed`;
   $("score-verdict").textContent = summary.verdict;
   const sandbox = result.sandbox?.backend || "local";
   const language = result.settings?.language || result.baseline?.language || "python";
@@ -150,6 +151,7 @@ function renderResult(result) {
     badges.push(`<span class="meta-badge">coverage: ${esc(result.coverage.covered_lines)} lines</span>`);
   }
   if (result.settings?.llm_enabled) badges.push(`<span class="meta-badge">LLM mutants: on</span>`);
+  if (result.incremental?.enabled) badges.push(`<span class="meta-badge">incremental: ${esc(result.incremental.changed_lines)} lines</span>`);
   $("result-badges").innerHTML = badges.join(" ");
   const warnings = result.warnings || [];
   const warningsEl = $("warnings");
@@ -158,20 +160,23 @@ function renderResult(result) {
   $("stat-total").textContent = summary.total;
   $("stat-killed").textContent = summary.killed;
   $("stat-survived").textContent = summary.survived;
+  if ($("stat-timeout")) $("stat-timeout").textContent = summary.timeout ?? 0;
+  if ($("stat-error")) $("stat-error").textContent = summary.error ?? 0;
 
   renderOperatorStats(result);
   renderSurvivors();
 
-  const killed = result.mutants.filter((m) => m.status !== "survived");
-  $("killed-summary").textContent = `Killed mutants (${killed.length})`;
-  $("killed-list").innerHTML = killed
+  const resolved = result.mutants.filter((m) => m.status !== "survived");
+  const iconFor = { killed: "✓", timeout: "⏱", error: "⚠" };
+  $("killed-summary").textContent = `Resolved mutants (${resolved.length})`;
+  $("killed-list").innerHTML = resolved
     .map(
       (m) => `
       <div class="killed-row">
-        <span class="ok">✓</span>
+        <span class="ok" title="${esc(m.status)}">${iconFor[m.status] || "•"}</span>
         <span>${esc(m.id)}</span>
         <span class="where">${esc(m.file)}:${esc(m.line)}</span>
-        <span>${esc(m.before.trim())} → ${esc(m.after.trim())}</span>
+        <span>${esc(m.before.trim())} → ${esc(m.after.trim())} <em class="muted small">(${esc(m.status)}${m.reason ? `: ${esc(m.reason)}` : ""})</em></span>
       </div>`
     )
     .join("");

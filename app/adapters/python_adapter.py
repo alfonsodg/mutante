@@ -44,6 +44,7 @@ class PythonAdapter(LanguageAdapter):
         operators: set[str] | None = None,
         covered_lines: dict[str, set[int]] | None = None,
         stats: dict[str, int] | None = None,
+        changed_lines: dict[str, set[int]] | None = None,
     ) -> list[dict[str, Any]]:
         return mutator.generate_mutants(
             repo,
@@ -51,4 +52,5 @@ class PythonAdapter(LanguageAdapter):
             operators=operators,
             covered_lines=covered_lines,
             stats=stats,
+            changed_lines=changed_lines,
         )

@@ -29,6 +29,35 @@ def test_synthesize_verifies_boundary_killing_test(tmp_path):
     assert "apply_discount(*[100, 30])" in result["suggested_test"]
 
 
+def test_verify_test_candidate_accepts_killing_and_rejects_passing(tmp_path):
+    repo = _copy_sample(tmp_path)
+    mutants = mutator.generate_mutants(repo, max_mutants=50)
+    boundary = next(m for m in mutants if m["before"] == "days > 30" and m["after"] == "days >= 30")
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    good = (
+        "from pricing import apply_discount\n\n\n"
+        "def test_day_30():\n    assert apply_discount(100, 30) == 100.0\n"
+    )
+    verified = test_synth.verify_test_candidate(
+        repo, boundary, good, LocalSandbox(), scratch, timeout=10
+    )
+    assert verified["passed_on_original"] is True
+    assert verified["failed_on_mutant"] is True
+    assert verified["reason"] == "verified"
+
+    weak = (
+        "from pricing import apply_discount\n\n\n"
+        "def test_loyal():\n    assert apply_discount(100, 45) == 90.0\n"
+    )
+    rejected = test_synth.verify_test_candidate(
+        repo, boundary, weak, LocalSandbox(), scratch, timeout=10
+    )
+    assert rejected["passed_on_original"] is True
+    assert rejected["failed_on_mutant"] is False
+    assert "also passed" in rejected["reason"]
+
+
 def test_synthesize_falls_back_for_non_compare(tmp_path):
     repo = _copy_sample(tmp_path)
     mutants = mutator.generate_mutants(repo, max_mutants=50)

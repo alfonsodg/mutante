@@ -88,6 +88,8 @@ python3 scripts/ui_check.py
 - `samples/mutante-demo/`: pricing library with happy-path tests only.
   Public mirror: <https://github.com/alfonsodg/mutante-demo>
 - `samples/mutante-demo-js/`: Node pricing module tested with `node --test`.
+- `samples/mutante-ledger/`: ledger helpers with fee, payment-split and refund
+  boundaries, plus a deliberately thin test suite.
 
 On the Python sample, Mutante reports a low mutation score and flags the
 untested boundary `days > 30` -> `days >= 30` (day 30 is never checked), along

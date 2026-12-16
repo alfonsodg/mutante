@@ -237,10 +237,12 @@ class JavaScriptAdapter(LanguageAdapter):
         operators: set[str] | None = None,
         covered_lines: dict[str, set[int]] | None = None,
         stats: dict[str, int] | None = None,
+        changed_lines: dict[str, set[int]] | None = None,
     ) -> list[dict[str, Any]]:
         all_candidates: list[dict[str, Any]] = []
         total_before = 0
         skipped = 0
+        skipped_diff = 0
         for path in _iter_js_files(repo):
             try:
                 source = path.read_text(encoding="utf-8")
@@ -251,6 +253,11 @@ class JavaScriptAdapter(LanguageAdapter):
             if operators is not None:
                 found = [c for c in found if c["operator"] in operators]
             total_before += len(found)
+            if changed_lines is not None:
+                allowed_diff = changed_lines.get(rel, set())
+                kept_diff = [c for c in found if c["line"] in allowed_diff]
+                skipped_diff += len(found) - len(kept_diff)
+                found = kept_diff
             if covered_lines is not None:
                 allowed = covered_lines.get(rel, set())
                 kept = [c for c in found if c["line"] in allowed]
@@ -260,6 +267,7 @@ class JavaScriptAdapter(LanguageAdapter):
         if stats is not None:
             stats["total_candidates"] = total_before
             stats["skipped_by_coverage"] = skipped
+            stats["skipped_by_diff"] = skipped_diff
         if len(all_candidates) > max_mutants:
             buckets: dict[str, list[dict[str, Any]]] = {}
             for candidate in all_candidates:

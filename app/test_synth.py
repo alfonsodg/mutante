@@ -328,3 +328,73 @@ def synthesize_test(
         for path in (original_copy, mutant_copy):
             if path is not None:
                 shutil.rmtree(path.parent, ignore_errors=True)
+
+def _test_rel_path(repo: Path, filename: str) -> str:
+    test_dir_rel = "tests"
+    for candidate in sorted(repo.rglob("*.py")):
+        if candidate.name.startswith("test_") and ".git" not in candidate.parts:
+            test_dir_rel = candidate.parent.relative_to(repo).as_posix()
+            break
+    if test_dir_rel == ".":
+        test_dir_rel = ""
+    return f"{test_dir_rel}/{filename}" if test_dir_rel else filename
+
+
+def verify_test_candidate(
+    repo: Path,
+    mutant: dict[str, Any],
+    test_code: str,
+    sandbox: BaseSandbox,
+    scratch_root: Path,
+    timeout: int = 5,
+    test_name_hint: str = "llm",
+) -> dict[str, Any]:
+    """Verify a candidate test passes on the original and fails on the mutant."""
+    test_rel = _test_rel_path(repo, f"test_mutante_{test_name_hint}.py")
+    verification: dict[str, Any] = {
+        "passed_on_original": False,
+        "failed_on_mutant": False,
+        "attempts": 1,
+        "reason": "",
+        "output_tail": "",
+    }
+    original_copy = None
+    mutant_copy = None
+    try:
+        original_copy = _copy_repo(repo, scratch_root)
+        test_path = original_copy / test_rel
+        test_path.parent.mkdir(parents=True, exist_ok=True)
+        test_path.write_text(test_code, encoding="utf-8")
+        code, timed_out, output = _run_single_test(
+            original_copy, test_rel, sandbox, timeout
+        )
+        if timed_out or code != 0:
+            verification["reason"] = "candidate test failed on original repo"
+            verification["output_tail"] = (output or "")[-600:]
+            return verification
+        verification["passed_on_original"] = True
+
+        mutant_copy = _copy_repo(repo, scratch_root)
+        (mutant_copy / mutant["file"]).write_text(
+            mutant["_mutated_source"], encoding="utf-8"
+        )
+        mutant_test = mutant_copy / test_rel
+        mutant_test.parent.mkdir(parents=True, exist_ok=True)
+        mutant_test.write_text(test_code, encoding="utf-8")
+        code, timed_out, output = _run_single_test(
+            mutant_copy, test_rel, sandbox, timeout
+        )
+        if not timed_out and code != 0:
+            verification["failed_on_mutant"] = True
+            verification["reason"] = "verified"
+        elif timed_out:
+            verification["reason"] = "candidate test timed out on mutant"
+        else:
+            verification["reason"] = "candidate test also passed on mutant"
+        verification["output_tail"] = (output or "")[-600:]
+        return verification
+    finally:
+        for path in (original_copy, mutant_copy):
+            if path is not None:
+                shutil.rmtree(path.parent, ignore_errors=True)
+

@@ -302,8 +302,17 @@ def render_markdown(result: dict[str, Any]) -> str:
         f"- **Baseline**: {'passed' if result['baseline']['passed'] else 'failed'}",
         f"- **Sandbox**: {sandbox.get('backend', 'local')} (network: {sandbox.get('network', 'host')})",
         f"- **Mutation score**: **{summary['score']}%** ({summary['killed']} killed / {summary['total']} total)",
+        f"- **Outcomes**: {summary.get('killed', 0)} killed · {summary.get('survived', 0)} survived · {summary.get('timeout', 0)} timeout · {summary.get('error', 0)} error",
         f"- **Verdict**: {summary['verdict']}",
+        "- Score = killed / (total - errors); timeouts are valid but not killed.",
     ]
+    incremental = result.get("incremental") or {}
+    if incremental.get("enabled"):
+        lines.append(
+            f"- **Incremental**: changed lines since {incremental.get('base_ref')} "
+            f"({incremental.get('changed_lines', 0)} lines, "
+            f"{incremental.get('skipped_by_diff', 0)} candidates skipped)"
+        )
     if coverage.get("enabled"):
         lines.append(
             f"- **Coverage-guided**: {coverage.get('covered_lines', 0)} covered lines, "
@@ -368,13 +377,22 @@ def render_markdown(result: dict[str, Any]) -> str:
             reason = verification.get("reason")
             if reason:
                 lines.extend([f"_Verification: {reason}_", ""])
-    killed = [m for m in result["mutants"] if m["status"] != "survived"]
-    if killed:
-        lines.extend(["## Killed mutants", ""])
-        for mutant in killed:
+    for status, title in (
+        ("killed", "Killed mutants"),
+        ("timeout", "Timeout mutants"),
+        ("error", "Error mutants"),
+    ):
+        group = [m for m in result["mutants"] if m["status"] == status]
+        if not group:
+            continue
+        lines.extend([f"## {title}", ""])
+        for mutant in group:
+            suffix = ""
+            if status != "killed":
+                suffix = f" ({mutant.get('reason', status)})"
             lines.append(
                 f"- {mutant['id']} `{mutant['file']}:{mutant['line']}` "
-                f"`{mutant['before'].strip()}` -> `{mutant['after'].strip()}`"
+                f"`{mutant['before'].strip()}` -> `{mutant['after'].strip()}`{suffix}"
             )
         lines.append("")
     return "\n".join(lines)

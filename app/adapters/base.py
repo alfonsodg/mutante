@@ -25,6 +25,7 @@ class LanguageAdapter:
         operators: set[str] | None = None,
         covered_lines: dict[str, set[int]] | None = None,
         stats: dict[str, int] | None = None,
+        changed_lines: dict[str, set[int]] | None = None,
     ) -> list[dict[str, Any]]:
         raise NotImplementedError
 
