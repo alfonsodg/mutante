@@ -14,7 +14,7 @@ from . import mutator
 from .config import env_bool, env_int, env_str
 
 DEFAULT_BASE_URL = "https://api.fireworks.ai/inference/v1"
-DEFAULT_MODEL = "accounts/fireworks/models/deepseek-v4.1-flash-1214"
+DEFAULT_MODEL = "accounts/fireworks/models/deepseek-v4p1-flash-1214"
 
 
 class LLMError(Exception):

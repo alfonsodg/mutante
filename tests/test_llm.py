@@ -152,6 +152,10 @@ def test_enhance_survivor_validates_schema():
         llm.enhance_survivor(mutant, bad)
 
 
+def test_default_model_id_is_pinned_1214():
+    assert llm.DEFAULT_MODEL == "accounts/fireworks/models/deepseek-v4p1-flash-1214"
+
+
 def test_llm_disabled_without_key(monkeypatch):
     monkeypatch.delenv("FIREWORKS_API_KEY", raising=False)
     monkeypatch.setenv("MUTANTE_LLM_ENABLED", "1")
