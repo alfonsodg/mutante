@@ -69,6 +69,8 @@ python3 -m pytest -q
   `price >= 50`.
 - `tests/test_pricing.py`: three happy-path tests.
 
+Public demo repo: <https://github.com/alfonsodg/mutante-demo>
+
 On the bundled sample Mutante currently reports **12 mutants, 7 killed,
 5 survived — score 58%**, including the obvious survivor
 `days > 30` -> `days >= 30` (day 30 is never tested).
