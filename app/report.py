@@ -12,7 +12,37 @@ BOUNDARY_HINTS = {
     ("<=", "<"): "where the two sides are equal (the boundary value itself)",
     ("==", "!="): "where the two sides are equal",
     ("!=", "=="): "where the two sides differ",
+    ("in", "not in"): "where the item is a member of the collection",
+    ("not in", "in"): "where the item is absent from the collection",
+    ("is", "is not"): "where both sides are the same object",
+    ("is not", "is"): "where both sides are distinct objects",
 }
+
+OPERATOR_HINTS = {
+    "boolop": "where the two conditions disagree",
+    "binop": "where the arithmetic result is asserted",
+    "constant": "where the result depends on this constant",
+    "not": "where the condition is false",
+    "return": "where the caller asserts the returned value",
+    "condition": "where the condition is false",
+    "loop_control": "where the loop control changes behavior",
+    "except_swallow": "where the exception handler has an observable effect",
+    "call_swap": "where the swapped builtin changes the result",
+}
+
+
+def _equivalent_reason(mutant: dict[str, Any]) -> str | None:
+    op = mutant.get("operator")
+    extra = mutant.get("extra") or {}
+    if op == "return" and extra.get("func_returns_none"):
+        return "function is annotated to return None"
+    if op == "condition" and extra.get("always_true"):
+        return "condition is always true"
+    if op == "loop_control" and extra.get("single_iteration"):
+        return "loop runs at most once"
+    if op == "constant" and extra.get("unused_local"):
+        return "constant appears to be unused"
+    return None
 
 
 def explain(mutant: dict[str, Any]) -> tuple[str, str]:
@@ -60,6 +90,37 @@ def explain(mutant: dict[str, Any]) -> tuple[str, str]:
         text = (
             f"All tests still pass when `{before}` is replaced by `{after}` at {where}. "
             "The caller does not assert the returned value on this path."
+        )
+        confidence = "medium"
+    elif op == "condition":
+        text = (
+            f"All tests still pass when the branch condition is negated (`{before}` -> `{after}`) "
+            f"at {where}. Both branches need assertions to catch this."
+        )
+        confidence = "high"
+    elif op == "loop_control":
+        text = (
+            f"All tests still pass when `{before}` becomes `{after}` at {where}. "
+            "No test observes the loop stopping or continuing differently."
+        )
+        confidence = "high"
+    elif op == "except_swallow":
+        text = (
+            f"All tests still pass when the exception handler body becomes `pass` at {where}. "
+            "No test triggers this exception path and asserts the recovery behavior."
+        )
+        confidence = "high"
+    elif op == "call_swap":
+        text = (
+            f"All tests still pass when `{before}` is replaced by `{after}` at {where}. "
+            "No test covers inputs where the swapped call produces a different result."
+        )
+        confidence = "high"
+    elif op == "llm":
+        rationale = str(mutant.get("rationale") or "").strip()
+        text = (
+            rationale
+            or f"All tests still pass with the LLM-proposed change `{before}` -> `{after}` at {where}."
         )
         confidence = "medium"
     else:
@@ -111,6 +172,53 @@ def suggest_test(mutant: dict[str, Any]) -> str:
             f"    result = {call}\n"
             f"    assert result == ...  # expected value under `{before}`"
         )
+    elif op == "condition":
+        comment = (
+            f"# Mutant at line {line}: `{before}` -> `{after}`.\n"
+            "# Exercise both the true and false branch and assert each outcome."
+        )
+        body = (
+            f"    result = {name}(...)  # TODO: input making the condition false\n"
+            f"    assert result == ...  # expected value under `{before}`"
+        )
+    elif op == "except_swallow":
+        comment = (
+            f"# Mutant at line {line}: handler body replaced by `pass`.\n"
+            "# Trigger the exception and assert the recovery result or side effect."
+        )
+        body = (
+            f"    result = {name}(...)  # TODO: input that raises the handled exception\n"
+            f"    assert result == ...  # expected recovery behavior"
+        )
+    elif op == "loop_control":
+        comment = (
+            f"# Mutant at line {line}: `{before}` -> `{after}`.\n"
+            "# Assert how many iterations / which items the loop processes."
+        )
+        body = (
+            f"    result = {name}(...)  # TODO: input with multiple loop iterations\n"
+            f"    assert result == ...  # expected result under `{before}`"
+        )
+    elif op == "call_swap":
+        comment = (
+            f"# Mutant at line {line}: `{before}` -> `{after}`.\n"
+            "# Assert a case where the original call and the swapped call disagree."
+        )
+        body = (
+            f"    result = {name}(...)  # TODO: inputs separating {before} from {after}\n"
+            f"    assert result == ...  # expected value under `{before}`"
+        )
+    elif op == "llm":
+        rationale = str(mutant.get("rationale") or "").strip()
+        comment = (
+            f"# LLM-proposed mutant at line {line}: `{before}` -> `{after}`.\n"
+            + (f"# Rationale: {rationale}\n" if rationale else "")
+            + "# Assert the original behavior on an input affected by this change."
+        )
+        body = (
+            f"    result = {name}(...)  # TODO: input affected by the change\n"
+            f"    assert result == ...  # expected value under the original code"
+        )
     elif op == "boolop":
         comment = (
             f"# Mutant at line {line}: `{before}` -> `{after}`.\n"
@@ -123,7 +231,7 @@ def suggest_test(mutant: dict[str, Any]) -> str:
     elif op == "binop":
         comment = (
             f"# Mutant at line {line}: `{before}` -> `{after}`.\n"
-            "# Assert the numeric result of this expression so +/- cannot be swapped."
+            "# Assert the numeric result of this expression so the operator swap cannot pass."
         )
         body = (
             f"    result = {name}(...)  # TODO: inputs reaching line {line}\n"
@@ -162,11 +270,15 @@ def suggest_test(mutant: dict[str, Any]) -> str:
 
 def enrich_mutant(mutant: dict[str, Any]) -> dict[str, Any]:
     explanation, confidence = explain(mutant)
+    equivalent_reason = _equivalent_reason(mutant)
     enriched = dict(mutant)
     enriched["explanation"] = explanation
     enriched["confidence"] = confidence
-    enriched["possible_equivalent"] = False
+    enriched["possible_equivalent"] = equivalent_reason is not None
+    enriched["equivalent_reason"] = equivalent_reason or ""
     enriched["suggested_test"] = suggest_test(mutant)
+    enriched.setdefault("source", "ast")
+    enriched.setdefault("rationale", "")
     return enriched
 
 
@@ -180,35 +292,70 @@ def score_verdict(score: int) -> str:
 
 def render_markdown(result: dict[str, Any]) -> str:
     summary = result["summary"]
+    sandbox = result.get("sandbox") or {}
+    coverage = result.get("coverage") or {}
     lines = [
         "# Mutante report",
         "",
         f"- **Repository**: {result['repo_url']}",
         f"- **Runner**: {result['baseline']['runner']}",
         f"- **Baseline**: {'passed' if result['baseline']['passed'] else 'failed'}",
+        f"- **Sandbox**: {sandbox.get('backend', 'local')} (network: {sandbox.get('network', 'host')})",
         f"- **Mutation score**: **{summary['score']}%** ({summary['killed']} killed / {summary['total']} total)",
         f"- **Verdict**: {summary['verdict']}",
-        "",
-        "## Surviving mutants",
-        "",
     ]
+    if coverage.get("enabled"):
+        lines.append(
+            f"- **Coverage-guided**: {coverage.get('covered_lines', 0)} covered lines, "
+            f"{coverage.get('skipped_by_coverage', 0)} candidates skipped"
+        )
+    for warning in result.get("warnings") or []:
+        lines.append(f"- **Warning**: {warning}")
+    lines.extend(["", "## Score by operator", ""])
+    by_operator = summary.get("by_operator") or {}
+    if by_operator:
+        lines.append("| Operator | Generated | Killed | Survived | Score |")
+        lines.append("| --- | --- | --- | --- | --- |")
+        for key in sorted(by_operator):
+            entry = by_operator[key]
+            lines.append(
+                f"| {entry['label']} | {entry['generated']} | {entry['killed']} "
+                f"| {entry['survived']} | {entry['score']}% |"
+            )
+    else:
+        lines.append("No operator statistics available.")
+    lines.extend(["", "## Surviving mutants", ""])
     survivors = [m for m in result["mutants"] if m["status"] == "survived"]
     if not survivors:
         lines.append("No surviving mutants — every injected bug was caught.")
     for mutant in survivors:
+        source = mutant.get("source", "ast")
+        verified = mutant.get("test_verified")
+        badge = " · verified killing test" if verified else ""
         lines.extend(
             [
-                f"### {mutant['id']} · `{mutant['file']}:{mutant['line']}` · {mutant['operator_label']}",
+                f"### {mutant['id']} · `{mutant['file']}:{mutant['line']}` · {mutant['operator_label']} ({source}){badge}",
                 "",
                 f"`{mutant['before'].strip()}` -> `{mutant['after'].strip()}`",
                 "",
                 mutant["explanation"],
                 "",
+            ]
+        )
+        if mutant.get("possible_equivalent"):
+            lines.extend(
+                [
+                    f"> Possible equivalent mutant: {mutant.get('equivalent_reason', '')}",
+                    "",
+                ]
+            )
+        lines.extend(
+            [
                 "```diff",
                 mutant["diff"].rstrip(),
                 "```",
                 "",
-                "**Suggested test**",
+                "**Suggested test**" + (" (verified)" if verified else ""),
                 "",
                 "```python",
                 mutant["suggested_test"].rstrip(),
@@ -216,6 +363,11 @@ def render_markdown(result: dict[str, Any]) -> str:
                 "",
             ]
         )
+        verification = mutant.get("test_verification") or {}
+        if verification and not verified:
+            reason = verification.get("reason")
+            if reason:
+                lines.extend([f"_Verification: {reason}_", ""])
     killed = [m for m in result["mutants"] if m["status"] != "survived"]
     if killed:
         lines.extend(["## Killed mutants", ""])
