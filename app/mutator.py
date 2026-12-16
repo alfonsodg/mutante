@@ -8,126 +8,27 @@ from __future__ import annotations
 
 import ast
 import difflib
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-SKIP_DIRS = {
-    ".git",
-    ".hg",
-    ".svn",
-    "__pycache__",
-    ".venv",
-    "venv",
-    "env",
-    "node_modules",
-    ".tox",
-    ".mypy_cache",
-    ".pytest_cache",
-    ".ruff_cache",
-    "dist",
-    "build",
-    ".eggs",
-}
-SKIP_FILES = {"setup.py", "conftest.py"}
-MAX_FILE_BYTES = 200_000
-MAX_FILES = 40
-
-COMPARE_SWAPS: dict[type[ast.cmpop], tuple[str, type[ast.cmpop]]] = {
-    ast.Gt: (">", ast.GtE),
-    ast.GtE: (">=", ast.Gt),
-    ast.Lt: ("<", ast.LtE),
-    ast.LtE: ("<=", ast.Lt),
-    ast.Eq: ("==", ast.NotEq),
-    ast.NotEq: ("!=", ast.Eq),
-}
-COMPARE_TEXT = {
-    ast.GtE: ">=",
-    ast.Gt: ">",
-    ast.LtE: "<=",
-    ast.Lt: "<",
-    ast.NotEq: "!=",
-    ast.Eq: "==",
-}
-
-BINOP_SWAPS: dict[type[ast.operator], tuple[str, str]] = {
-    ast.Add: ("+", "-"),
-    ast.Sub: ("-", "+"),
-}
-
-OPERATOR_LABELS = {
-    "compare": "comparison boundary",
-    "boolop": "boolean logic",
-    "binop": "arithmetic",
-    "constant": "constant value",
-    "not": "negation removal",
-    "return": "return value removal",
-}
-
-
-@dataclass
-class Candidate:
-    file: str
-    line: int
-    col: int
-    operator: str
-    start: int
-    end: int
-    replacement: str
-    before: str
-    after: str
-    func_name: str | None = None
-    func_args: list[str] = field(default_factory=list)
-    source: str = ""
-    extra: dict[str, Any] = field(default_factory=dict)
-
-
-def _line_starts(raw: bytes) -> list[int]:
-    starts = [0]
-    for line in raw.splitlines(keepends=True):
-        starts.append(starts[-1] + len(line))
-    return starts
-
-
-def _offset(starts: list[int], lineno: int, col: int) -> int:
-    return starts[lineno - 1] + col
-
-
-def _segment(raw: bytes, starts: list[int], node: ast.AST) -> str:
-    start = _offset(starts, node.lineno, node.col_offset)
-    end = _offset(starts, node.end_lineno, node.end_col_offset)
-    return raw[start:end].decode("utf-8")
-
-
-def _between(
-    raw: bytes, starts: list[int], first: ast.AST, second: ast.AST
-) -> tuple[int, int, str]:
-    start = _offset(starts, first.end_lineno, first.end_col_offset)
-    end = _offset(starts, second.lineno, second.col_offset)
-    return start, end, raw[start:end].decode("utf-8")
-
-
-def _replace_token(between: str, old: str, new: str) -> str:
-    stripped = between.strip()
-    if stripped != old:
-        return between.replace(old, new, 1)
-    lead = between[: len(between) - len(between.lstrip())]
-    trail = between[len(between.rstrip()) :]
-    return f"{lead}{new}{trail}"
-
-
-def _whole_node(
-    raw: bytes, starts: list[int], node: ast.AST, start: int, end: int, replacement: str
-) -> tuple[str, str]:
-    node_start = _offset(starts, node.lineno, node.col_offset)
-    node_end = _offset(starts, node.end_lineno, node.end_col_offset)
-    before = raw[node_start:node_end].decode("utf-8")
-    after = (
-        raw[node_start:start].decode("utf-8")
-        + replacement
-        + raw[end:node_end].decode("utf-8")
-    )
-    return before, after
+from .mutator_model import (
+    BINOP_SWAPS,
+    CALL_SWAPS,
+    COMPARE_SWAPS,
+    COMPARE_TEXT,
+    MAX_FILE_BYTES,
+    MAX_FILES,
+    OPERATOR_LABELS,
+    SKIP_DIRS,
+    SKIP_FILES,
+    Candidate,
+    _between,
+    _line_starts,
+    _offset,
+    _replace_token,
+    _segment,
+    _whole_node,
+)
 
 
 def _collect_file(path: Path, root: Path, source: str) -> list[Candidate]:
@@ -170,14 +71,25 @@ def _collect_file(path: Path, root: Path, source: str) -> list[Candidate]:
             )
         )
 
+    def _returns_none_annotation(node: ast.AST) -> bool:
+        annotation = getattr(node, "returns", None)
+        if isinstance(annotation, ast.Constant) and annotation.value is None:
+            return True
+        return isinstance(annotation, ast.Name) and annotation.id == "None"
+
     def visit(
-        node: ast.AST, func: str | None = None, func_args: list[str] | None = None
+        node: ast.AST,
+        func: str | None = None,
+        func_args: list[str] | None = None,
+        returns_none: bool = False,
     ) -> None:
         next_func = func
         next_args = func_args or []
+        next_returns_none = returns_none
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             next_func = node.name
             next_args = [a.arg for a in node.args.args + node.args.kwonlyargs]
+            next_returns_none = _returns_none_annotation(node)
 
         if isinstance(node, ast.Compare) and len(node.ops) == 1:
             op = node.ops[0]
@@ -302,10 +214,79 @@ def _collect_file(path: Path, root: Path, source: str) -> list[Candidate]:
                     next_args,
                     from_op="return value",
                     to_op="return None",
+                    func_returns_none=next_returns_none,
+                )
+
+        elif isinstance(node, ast.If) and not isinstance(node.test, ast.UnaryOp):
+            test = node.test
+            start = _offset(starts, test.lineno, test.col_offset)
+            end = _offset(starts, test.end_lineno, test.end_col_offset)
+            test_source = _segment(raw, starts, test)
+            add(
+                test,
+                "condition",
+                start,
+                end,
+                f"not ({test_source})",
+                next_func,
+                next_args,
+                from_op="condition",
+                to_op="negated condition",
+                always_true=isinstance(test, ast.Constant) and bool(test.value),
+            )
+
+        elif isinstance(node, (ast.Break, ast.Continue)):
+            start = _offset(starts, node.lineno, node.col_offset)
+            end = _offset(starts, node.end_lineno, node.end_col_offset)
+            replacement = "continue" if isinstance(node, ast.Break) else "break"
+            add(
+                node,
+                "loop_control",
+                start,
+                end,
+                replacement,
+                next_func,
+                next_args,
+                from_op=type(node).__name__.lower(),
+                to_op=replacement,
+            )
+
+        elif isinstance(node, ast.ExceptHandler) and node.body:
+            first, last = node.body[0], node.body[-1]
+            if not (len(node.body) == 1 and isinstance(first, ast.Pass)):
+                start = _offset(starts, first.lineno, first.col_offset)
+                end = _offset(starts, last.end_lineno, last.end_col_offset)
+                add(
+                    node,
+                    "except_swallow",
+                    start,
+                    end,
+                    "pass",
+                    next_func,
+                    next_args,
+                    from_op="exception handler body",
+                    to_op="pass",
+                )
+
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            new_name = CALL_SWAPS.get(node.func.id)
+            if new_name:
+                start = _offset(starts, node.func.lineno, node.func.col_offset)
+                end = _offset(starts, node.func.end_lineno, node.func.end_col_offset)
+                add(
+                    node,
+                    "call_swap",
+                    start,
+                    end,
+                    new_name,
+                    next_func,
+                    next_args,
+                    from_op=node.func.id,
+                    to_op=new_name,
                 )
 
         for child in ast.iter_child_nodes(node):
-            visit(child, next_func, next_args)
+            visit(child, next_func, next_args, next_returns_none)
 
     visit(tree)
     return candidates
@@ -326,6 +307,8 @@ def iter_python_files(root: Path) -> list[Path]:
     for path in sorted(root.rglob("*.py")):
         rel = path.relative_to(root)
         if any(part in SKIP_DIRS or part.startswith(".") for part in rel.parts[:-1]):
+            continue
+        if path.is_symlink():
             continue
         if path.name in SKIP_FILES or _is_test_file(path, root):
             continue
@@ -383,20 +366,51 @@ def make_diff(original: str, mutated: str, filename: str) -> str:
     return diff + "\n" if diff else ""
 
 
-def generate_mutants(root: Path, max_mutants: int = 20) -> list[dict[str, Any]]:
+def generate_mutants(
+    root: Path,
+    max_mutants: int = 20,
+    operators: set[str] | None = None,
+    covered_lines: dict[str, set[int]] | None = None,
+    stats: dict[str, int] | None = None,
+) -> list[dict[str, Any]]:
     """Return serializable mutant dicts with full mutated file content attached."""
     all_candidates: list[Candidate] = []
+    total_before_coverage = 0
+    skipped_coverage = 0
     for path in iter_python_files(root):
         try:
             source = path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             continue
-        all_candidates.extend(_collect_file(path, root, source))
+        candidates = _collect_file(path, root, source)
+        if operators is not None:
+            candidates = [c for c in candidates if c.operator in operators]
+        total_before_coverage += len(candidates)
+        rel = path.relative_to(root).as_posix()
+        if covered_lines is not None:
+            allowed_lines = covered_lines.get(rel, set())
+            kept = [c for c in candidates if c.line in allowed_lines]
+            skipped_coverage += len(candidates) - len(kept)
+            candidates = kept
+        all_candidates.extend(candidates)
+    if stats is not None:
+        stats["total_candidates"] = total_before_coverage
+        stats["skipped_by_coverage"] = skipped_coverage
 
-    selected = _select(all_candidates, max_mutants)
+    valid: list[Candidate] = []
+    for candidate in all_candidates:
+        mutated_source = apply_candidate(candidate.source, candidate)
+        try:
+            ast.parse(mutated_source, filename=candidate.file)
+        except SyntaxError:
+            continue
+        candidate.extra["_mutated_source"] = mutated_source
+        valid.append(candidate)
+
+    selected = _select(valid, max_mutants)
     mutants: list[dict[str, Any]] = []
     for index, candidate in enumerate(selected, start=1):
-        mutated_source = apply_candidate(candidate.source, candidate)
+        mutated_source = str(candidate.extra.pop("_mutated_source"))
         mutants.append(
             {
                 "id": f"M{index}",
@@ -413,6 +427,8 @@ def generate_mutants(root: Path, max_mutants: int = 20) -> list[dict[str, Any]]:
                 "func_name": candidate.func_name,
                 "func_args": candidate.func_args,
                 "extra": candidate.extra,
+                "source": "ast",
+                "rationale": "",
                 "_mutated_source": mutated_source,
             }
         )
