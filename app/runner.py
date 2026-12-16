@@ -115,7 +115,8 @@ def analyze(
     scratch_root.mkdir(parents=True, exist_ok=True)
     try:
         if sample:
-            repo_dir = SAMPLE_REPO
+            repo_dir = temp_root / "sample-repo"
+            shutil.copytree(SAMPLE_REPO, repo_dir)
             display_url = "bundled sample: mutante-demo"
             progress("baseline", "Running baseline tests on the sample repo…", 0, 0)
         elif local_path is not None:
@@ -212,9 +213,7 @@ def analyze(
             if fingerprint:
                 to_run = []
                 for mutant in raw_mutants:
-                    key = cache.mutant_key(
-                        fingerprint, adapter.name, timeout_per_mutant, mutant
-                    )
+                    key = cache.mutant_key(fingerprint, adapter.name, timeout_per_mutant, mutant)
                     cached = mutation_cache.get(key)
                     if cached is not None:
                         results_by_id[mutant["id"]] = cached

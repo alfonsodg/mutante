@@ -98,6 +98,44 @@ def test_runner_summary_separates_timeout_and_error(monkeypatch):
     assert "Error mutants" in markdown
 
 
+def test_sample_repo_is_copied_to_temp_workdir(monkeypatch):
+    import tempfile
+
+    seen = {}
+
+    class FakeDockerSandbox:
+        name = "docker"
+
+        def run(self, cmd, cwd, timeout, env=None, cancel_event=None):
+            seen["cwd"] = Path(cwd)
+            return RunResult(0, "ok")
+
+        def describe(self):
+            return {"backend": "docker", "network": "none"}
+
+    monkeypatch.setattr(runner, "get_sandbox", lambda backend=None: FakeDockerSandbox())
+    monkeypatch.setattr(
+        runner,
+        "_run_mutant",
+        lambda *args, **kwargs: {
+            "status": "killed",
+            "reason": "tests_failed",
+            "output_tail": "",
+        },
+    )
+    result = runner.analyze(
+        url=None,
+        progress=lambda *args: None,
+        sample=True,
+        max_mutants=1,
+        timeout_per_mutant=5,
+        synth_enabled=False,
+    )
+    assert result["summary"]["killed"] == 1
+    assert seen["cwd"].name == "sample-repo"
+    assert str(seen["cwd"]).startswith(tempfile.gettempdir())
+
+
 def test_flaky_recheck_flags_warning(monkeypatch):
     class FlakySandbox:
         name = "fake"
