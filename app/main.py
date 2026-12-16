@@ -122,12 +122,16 @@ def health() -> dict[str, Any]:
 
 
 def _client_key(http_request: Request) -> str:
-    """Resolve the client identity, honoring the reverse proxy's XFF header."""
+    """Resolve the client identity from the proxy's rightmost XFF entry.
+
+    Nginx appends the real peer address to any client-supplied header, so the
+    last entry cannot be spoofed by the caller.
+    """
     forwarded = http_request.headers.get("x-forwarded-for", "")
     if forwarded:
-        first = forwarded.split(",")[0].strip()
-        if first:
-            return first
+        parts = [part.strip() for part in forwarded.split(",") if part.strip()]
+        if parts:
+            return parts[-1]
     return http_request.client.host if http_request.client else "unknown"
 
 

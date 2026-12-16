@@ -151,8 +151,16 @@ def test_rate_limit_uses_forwarded_client(tmp_path, monkeypatch):
                 "/api/analyze", json=payload, headers={"X-Forwarded-For": "a.example"}
             )
             assert same.status_code == 429
+            spoofed = test_client.post(
+                "/api/analyze",
+                json=payload,
+                headers={"X-Forwarded-For": "spoof.example, a.example"},
+            )
+            assert spoofed.status_code == 429
             other = test_client.post(
-                "/api/analyze", json=payload, headers={"X-Forwarded-For": "b.example"}
+                "/api/analyze",
+                json=payload,
+                headers={"X-Forwarded-For": "b.example"},
             )
             assert other.status_code == 200
     finally:
