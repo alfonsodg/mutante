@@ -133,6 +133,34 @@ def test_rate_limit_returns_429(tmp_path, monkeypatch):
         security.reset_rate_limiter()
 
 
+def test_rate_limit_uses_forwarded_client(tmp_path, monkeypatch):
+    monkeypatch.setenv("MUTANTE_DB_PATH", str(tmp_path / "jobs.db"))
+    monkeypatch.setenv("MUTANTE_RATE_LIMIT", "1")
+    monkeypatch.setenv("MUTANTE_RATE_LIMIT_PER_MINUTE", "1")
+    main.reset_manager()
+    store.reset_stores()
+    security.reset_rate_limiter()
+    try:
+        with TestClient(main.app) as test_client:
+            payload = {"url": "https://gitlab.com/not/allowed"}
+            first = test_client.post(
+                "/api/analyze", json=payload, headers={"X-Forwarded-For": "a.example"}
+            )
+            assert first.status_code == 200
+            same = test_client.post(
+                "/api/analyze", json=payload, headers={"X-Forwarded-For": "a.example"}
+            )
+            assert same.status_code == 429
+            other = test_client.post(
+                "/api/analyze", json=payload, headers={"X-Forwarded-For": "b.example"}
+            )
+            assert other.status_code == 200
+    finally:
+        main.reset_manager()
+        store.reset_stores()
+        security.reset_rate_limiter()
+
+
 def test_github_pr_review_with_mock_token(client, monkeypatch):
     response = client.post(
         "/api/analyze",

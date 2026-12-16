@@ -121,6 +121,16 @@ def health() -> dict[str, Any]:
     }
 
 
+def _client_key(http_request: Request) -> str:
+    """Resolve the client identity, honoring the reverse proxy's XFF header."""
+    forwarded = http_request.headers.get("x-forwarded-for", "")
+    if forwarded:
+        first = forwarded.split(",")[0].strip()
+        if first:
+            return first
+    return http_request.client.host if http_request.client else "unknown"
+
+
 @app.post("/api/analyze")
 def create_analysis(request: AnalyzeRequest, http_request: Request) -> dict[str, Any]:
     if not request.sample and not request.url.strip():
@@ -130,7 +140,7 @@ def create_analysis(request: AnalyzeRequest, http_request: Request) -> dict[str,
         )
     limit_raw = env_str("MUTANTE_RATE_LIMIT", "20")
     if limit_raw != "0":
-        client = http_request.client.host if http_request.client else "unknown"
+        client = _client_key(http_request)
         allowed, retry_after = get_rate_limiter().allow(client)
         if not allowed:
             raise HTTPException(
