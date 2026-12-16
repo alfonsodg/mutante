@@ -25,23 +25,27 @@ logged in to GHCR if it is private.
 - TLS: Let's Encrypt certificate for `mutante.apulab.info`, auto-renewed
 - DNS: Cloudflare A record `mutante.apulab.info` -> node IP, DNS-only
 - Nginx template: `configs/nginx/mutante.apulab.info.conf`
+- LLM: enabled on the live instance through `FIREWORKS_API_KEY` and
+  `MUTANTE_LLM_ENABLED=1` in a mode-600 host env file
+  (`~/.config/mutante.env`), passed with `--env-file`
 
 ### Update
 
 ```bash
-docker pull ghcr.io/alfonsodg/mutante:0.2.0
+docker pull ghcr.io/alfonsodg/mutante:<commit-sha>
 docker rm -f mutante
 docker run -d --name mutante --restart unless-stopped \
   -p 127.0.0.1:8037:8000 \
   -v mutante-data:/app/data \
+  --env-file ~/.config/mutante.env \
   -e PORT=8000 -e HOST=0.0.0.0 \
   -e MUTANTE_DB_PATH=/app/data/mutante.db \
   -e MUTANTE_SANDBOX=local \
   -e MUTANTE_MAX_CONCURRENT_JOBS=2 \
-  -e MUTANTE_RATE_LIMIT=20 \
-  -e MUTANTE_RATE_LIMIT_PER_MINUTE=20 \
+  -e MUTANTE_RATE_LIMIT=30 \
+  -e MUTANTE_RATE_LIMIT_PER_MINUTE=30 \
   -e MUTANTE_MAX_MUTANTS=20 \
-  ghcr.io/alfonsodg/mutante:0.2.0
+  ghcr.io/alfonsodg/mutante:<commit-sha>
 ```
 
 Then verify:
