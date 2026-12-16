@@ -161,7 +161,8 @@ Exit codes: `0` success/gate met, `2` score below `--min-score`, `1` error.
 `action.yml` and `examples/mutante.yml` provide a reusable GitHub Action that
 writes the report to the job summary, exposes `score`/`report_path` outputs and
 supports a score gate. On pull requests it automatically passes
-`--changed-since` with the base ref unless `incremental: false` is set. See
+`--changed-since` with the base ref unless `incremental: false` is set; use
+`actions/checkout` with `fetch-depth: 0` so the base ref is available. See
 `docs/DEPLOYMENT.md` for the container image.
 
 ## API
