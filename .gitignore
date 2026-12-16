@@ -10,3 +10,5 @@ worktrees/
 *.egg-info/
 dist/
 build/
+
+data/

@@ -1,0 +1,17 @@
+services:
+  mutante:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      PORT: "8000"
+      MUTANTE_DB_PATH: /app/data/mutante.db
+      MUTANTE_SANDBOX: local
+      MUTANTE_MAX_CONCURRENT_JOBS: "2"
+      MUTANTE_RATE_LIMIT: "20"
+    volumes:
+      - mutante-data:/app/data
+    restart: unless-stopped
+
+volumes:
+  mutante-data:
