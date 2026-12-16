@@ -1,14 +1,68 @@
 # Deployment
 
-Mutante ships as a multi-stage Docker image running as a non-root user.
+Mutante ships as a multi-stage Docker image running as a non-root user and is
+published to GitHub Container Registry (GHCR) by
+`.github/workflows/publish.yml` on every push to `main`, on `v*` tags and on
+manual dispatch.
+
+## Published images
+
+| Image | Tags | Notes |
+| --- | --- | --- |
+| `ghcr.io/alfonsodg/mutante` | `0.2.0`, `commit SHA` | FastAPI app + web UI |
+| `ghcr.io/alfonsodg/mutante-sandbox` | `0.2.0`, SHA | Python/pytest sandbox |
+
+The app image can be pulled anonymously. Pull the sandbox image from a runner
+logged in to GHCR if it is private.
+
+## Live deployment
+
+- URL: <https://mutante.apulab.info>
+- Health check: <https://mutante.apulab.info/api/health>
+- Host role: Sandbox/agent node (`ai1-aws`), Docker Engine + system Nginx
+- Container: `mutante`, bound to `127.0.0.1:8037:8000` (loopback only)
+- Volume: `mutante-data` mounted at `/app/data` (SQLite job history)
+- TLS: Let's Encrypt certificate for `mutante.apulab.info`, auto-renewed
+- DNS: Cloudflare A record `mutante.apulab.info` -> node IP, DNS-only
+- Nginx template: `configs/nginx/mutante.apulab.info.conf`
+
+### Update
+
+```bash
+docker pull ghcr.io/alfonsodg/mutante:0.2.0
+docker rm -f mutante
+docker run -d --name mutante --restart unless-stopped \
+  -p 127.0.0.1:8037:8000 \
+  -v mutante-data:/app/data \
+  -e PORT=8000 -e HOST=0.0.0.0 \
+  -e MUTANTE_DB_PATH=/app/data/mutante.db \
+  -e MUTANTE_SANDBOX=local \
+  -e MUTANTE_MAX_CONCURRENT_JOBS=2 \
+  -e MUTANTE_RATE_LIMIT=20 \
+  -e MUTANTE_RATE_LIMIT_PER_MINUTE=20 \
+  -e MUTANTE_MAX_MUTANTS=20 \
+  ghcr.io/alfonsodg/mutante:0.2.0
+```
+
+Then verify:
+
+```bash
+python3 scripts/smoke_test.py --base-url https://mutante.apulab.info
+```
+
+### Rollback
+
+Re-run the update block with the previous `commit SHA` tag. The `mutante-data`
+volume keeps job history across container replacements; remove the container
+and volume only when tearing the demo down.
 
 ## Build and run locally
 
 ```bash
-docker build -t mutante:local .
+docker build -t mutante:0.2.0 .
 docker run --rm -p 8000:8000 \
   -e MUTANTE_SANDBOX=local \
-  mutante:local
+  mutante:0.2.0
 ```
 
 Or use Compose:
@@ -44,7 +98,7 @@ python3 scripts/smoke_test.py --base-url http://localhost:8000
 
 ```bash
 gcloud run deploy mutante \
-  --source . \
+  --image ghcr.io/alfonsodg/mutante:0.2.0 \
   --region us-central1 \
   --allow-unauthenticated \
   --port 8000 \
@@ -67,6 +121,6 @@ gcloud run deploy mutante \
 
 ## Rollback and teardown
 
+- Docker host: `docker rm -f mutante` and remove the `mutante-data` volume.
 - Cloud Run: `gcloud run services delete mutante --region us-central1`.
-- Docker: stop the container and remove the `mutante-data` volume.
 - Local Compose: `docker compose down -v`.

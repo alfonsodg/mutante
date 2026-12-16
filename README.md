@@ -17,6 +17,11 @@ suite against every mutant in an isolated copy, and returns an actionable report
 Built for the **Fireworks Ultra-fast Buildathon** (Indie track) using
 **Fireworks Nexus** with Nexus Auto.
 
+**Live demo:** <https://mutante.apulab.info>
+
+**Container image:** `ghcr.io/alfonsodg/mutante:0.2.0` (GitHub Container
+Registry, published by GitHub Actions).
+
 ## Quickstart
 
 Requirements: Python 3.11+ and `git` (Node 18+ for JavaScript repos).
@@ -28,8 +33,14 @@ pip install -r requirements.txt
 uvicorn app.main:app --reload --port 8000
 ```
 
-Open <http://localhost:8000>, paste a public GitHub URL, or click
-**Try the sample repo**.
+Open <http://localhost:8000> (or the live demo above), paste a public GitHub
+URL, or click **Try the sample repo**.
+
+Run the published image instead of a local virtualenv:
+
+```bash
+docker run --rm -p 8000:8000 ghcr.io/alfonsodg/mutante:0.2.0
+```
 
 Run the project's own tests:
 
