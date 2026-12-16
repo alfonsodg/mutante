@@ -6,7 +6,7 @@ import time
 import httpx
 from fastapi.testclient import TestClient
 
-from app import badge, github_integration, history, main, runner, security, store
+from app import badge, github_integration, history, main, runner, security, store, webhooks
 
 
 def test_mutation_cache_reuses_outcomes(tmp_path, monkeypatch):
@@ -174,6 +174,75 @@ def test_github_webhook_verifies_signature_and_queues_job(tmp_path, monkeypatch)
         store.reset_stores()
     assert "pending" in calls
     assert "success" in calls
+
+
+def test_github_webhook_ref_draft_and_duplicate_delivery(tmp_path, monkeypatch):
+    monkeypatch.setenv("MUTANTE_DB_PATH", str(tmp_path / "jobs.db"))
+    monkeypatch.setenv("MUTANTE_RATE_LIMIT", "0")
+    monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "topsecret")
+    main.reset_manager()
+    store.reset_stores()
+    security.reset_rate_limiter()
+    captured = []
+
+    def fake_analyze(*args, **kwargs):
+        captured.append(kwargs)
+        return {
+            "repo_url": "https://github.com/acme/widget",
+            "summary": {"score": 90, "killed": 9, "survived": 1, "total": 10, "valid": 10},
+            "mutants": [],
+        }
+
+    monkeypatch.setattr(main, "analyze", fake_analyze)
+    monkeypatch.setattr(main.github_integration, "post_status", lambda *a, **k: {"posted": True})
+    payload = {
+        "action": "opened",
+        "repository": {
+            "full_name": "acme/widget",
+            "clone_url": "https://github.com/acme/widget.git",
+        },
+        "pull_request": {"number": 7, "draft": False, "head": {"sha": "abc123", "ref": "feature"}},
+    }
+    body = json.dumps(payload).encode()
+    headers = {
+        "X-GitHub-Event": "pull_request",
+        "X-Hub-Signature-256": _webhook_signature("topsecret", body),
+        "X-GitHub-Delivery": "delivery-1",
+        "Content-Type": "application/json",
+    }
+    try:
+        with TestClient(main.app) as client:
+            draft_body = json.dumps({**payload, "pull_request": {**payload["pull_request"], "draft": True}}).encode()
+            draft = client.post(
+                "/api/webhooks/github",
+                content=draft_body,
+                headers={
+                    "X-GitHub-Event": "pull_request",
+                    "X-Hub-Signature-256": _webhook_signature("topsecret", draft_body),
+                    "X-GitHub-Delivery": "delivery-draft",
+                },
+            )
+            assert draft.status_code == 200
+            assert draft.json()["ignored"] == "draft pull request"
+            first = client.post("/api/webhooks/github", content=body, headers=headers)
+            assert first.status_code == 200
+            assert first.json()["accepted"] is True
+            second = client.post("/api/webhooks/github", content=body, headers=headers)
+            assert second.status_code == 200
+            assert second.json()["accepted"] is False
+            assert second.json()["ignored"] == "duplicate delivery"
+            job_id = first.json()["job_id"]
+            for _ in range(100):
+                job = client.get(f"/api/jobs/{job_id}").json()
+                if job["status"] in {"done", "error"}:
+                    break
+                time.sleep(0.1)
+            assert job["status"] == "done"
+    finally:
+        main.reset_manager()
+        store.reset_stores()
+    assert webhooks.pr_ref(payload) == "refs/pull/7/head"
+    assert captured and captured[0]["ref"] == "refs/pull/7/head"
 
 
 def test_post_status_posts_commit_status():

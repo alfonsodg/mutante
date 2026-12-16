@@ -66,3 +66,17 @@ def test_js_adapter_end_to_end():
     assert result["summary"]["total"] == 4
     assert result["summary"]["survived"] >= 1
     assert result["mutants"][0]["file"] == "pricing.js"
+
+
+def test_python_adapter_ignores_virtualenv_and_tooling_dirs(tmp_path):
+    (tmp_path / "app.py").write_text("def f(x):\n    return x > 0\n", encoding="utf-8")
+    (tmp_path / "tests").mkdir()
+    real = tmp_path / "tests" / "test_app.py"
+    real.write_text("from app import f\n\ndef test_ok():\n    assert f(1)\n", encoding="utf-8")
+    for folder in (".venv", "venv", "node_modules", "worktrees", "build", ".hidden"):
+        fake_dir = tmp_path / folder / "tests"
+        fake_dir.mkdir(parents=True)
+        (fake_dir / "test_fake.py").write_text("def test_fake():\n    assert True\n", encoding="utf-8")
+    adapter = PythonAdapter()
+    assert adapter.detect(tmp_path) is True
+    assert adapter.test_files(tmp_path) == [real]

@@ -6,11 +6,41 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import Response
+from pydantic import BaseModel
 
-from . import badge, history, report
+from . import badge, github_integration, history, report
+from .errors import AnalysisError
 from .store import get_store
 
 router = APIRouter()
+
+
+class PRReviewRequest(BaseModel):
+    job_id: str
+    pr: str
+    dry_run: bool = True
+    create_issue: bool = False
+
+
+@router.post("/api/github/pr-review")
+def github_pr_review(request: PRReviewRequest) -> dict[str, Any]:
+    job = get_store().get_job(request.job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    result = job.get("result")
+    if not result:
+        raise HTTPException(status_code=400, detail="Job has no completed result")
+    try:
+        response = github_integration.post_pr_review(result, request.pr, dry_run=request.dry_run)
+        if request.create_issue and not request.dry_run:
+            owner, repo, _number = github_integration.parse_pr_ref(request.pr)
+            issue = github_integration.create_issue(result, f"{owner}/{repo}", dry_run=False)
+            response["issue"] = issue
+        return response
+    except github_integration.GitHubError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.message) from exc
+    except AnalysisError as exc:
+        raise HTTPException(status_code=400, detail=exc.message) from exc
 
 
 @router.get("/api/history")

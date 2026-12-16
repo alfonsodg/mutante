@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
-import hmac
 import json
 import threading
 import uuid
@@ -22,9 +20,8 @@ from fastapi.responses import (
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import api_extra, github_integration, history, report
+from . import api_extra, github_integration, history, report, webhooks
 from .config import env_str
-from .errors import AnalysisError
 from .jobs import JobManager
 from .runner import analyze
 from .sandbox import get_sandbox
@@ -73,13 +70,6 @@ class AnalyzeRequest(BaseModel):
     locale: str | None = None
 
 
-class PRReviewRequest(BaseModel):
-    job_id: str
-    pr: str
-    dry_run: bool = True
-    create_issue: bool = False
-
-
 def _store() -> JobStore:
     return get_store()
 
@@ -112,12 +102,11 @@ def _execute_job(
             sandbox_backend=payload.get("sandbox"),
             workers=payload.get("workers"),
             locale=payload.get("locale"),
+            ref=payload.get("ref"),
         )
         try:
             history.attach_history(result, store, job_id)
-            result["markdown_report"] = report.render_markdown(
-                result, locale=result.get("locale")
-            )
+            result["markdown_report"] = report.render_markdown(result, locale=result.get("locale"))
         except Exception:  # noqa: BLE001
             pass
         github_meta = payload.get("github")
@@ -215,17 +204,11 @@ def create_analysis(request: AnalyzeRequest, http_request: Request) -> dict[str,
             status_code=400,
             detail="Provide a public GitHub URL or select the sample repo.",
         )
-    api_keys = {
-        item.strip()
-        for item in env_str("MUTANTE_API_KEYS", "").split(",")
-        if item.strip()
-    }
+    api_keys = {item.strip() for item in env_str("MUTANTE_API_KEYS", "").split(",") if item.strip()}
     if api_keys:
         provided = http_request.headers.get("x-api-key", "").strip()
         if provided not in api_keys:
-            raise HTTPException(
-                status_code=401, detail="Missing or invalid API key."
-            )
+            raise HTTPException(status_code=401, detail="Missing or invalid API key.")
         quota_raw = env_str("MUTANTE_QUOTA_DAILY", "20")
         if quota_raw != "0":
             try:
@@ -237,8 +220,7 @@ def create_analysis(request: AnalyzeRequest, http_request: Request) -> dict[str,
                 raise HTTPException(
                     status_code=429,
                     detail=(
-                        f"Daily quota exceeded ({used}/{quota_limit} analyses). "
-                        "Try again tomorrow."
+                        f"Daily quota exceeded ({used}/{quota_limit} analyses). Try again tomorrow."
                     ),
                 )
     client = _client_key(http_request)
@@ -372,9 +354,7 @@ async def github_webhook(request: Request) -> dict[str, Any]:
     if not secret:
         raise HTTPException(status_code=503, detail="GitHub webhook is not configured.")
     body = await request.body()
-    signature = request.headers.get("x-hub-signature-256", "")
-    expected = "sha256=" + hmac.new(secret.encode("utf-8"), body, hashlib.sha256).hexdigest()
-    if not hmac.compare_digest(signature, expected):
+    if not webhooks.verify_signature(secret, body, request.headers.get("x-hub-signature-256", "")):
         raise HTTPException(status_code=401, detail="Invalid webhook signature.")
     event = request.headers.get("x-github-event", "")
     try:
@@ -389,29 +369,35 @@ async def github_webhook(request: Request) -> dict[str, Any]:
     if action not in {"opened", "synchronize", "reopened"}:
         return {"ignored": f"unsupported action: {action}"}
     pr = payload.get("pull_request") or {}
-    repo = payload.get("repository") or {}
-    head = pr.get("head") or {}
-    clone_url = repo.get("clone_url") or (head.get("repo") or {}).get("clone_url")
+    if pr.get("draft"):
+        return {"accepted": False, "ignored": "draft pull request"}
+    clone_url = webhooks.clone_url(payload)
     if not clone_url:
         raise HTTPException(status_code=400, detail="Missing repository clone URL.")
-    meta = {
-        "owner": repo.get("full_name"),
-        "pr": pr.get("number"),
-        "sha": head.get("sha"),
-        "base": (pr.get("base") or {}).get("ref"),
-        "head_ref": head.get("ref"),
-    }
+    meta = webhooks.build_pr_meta(payload)
+    ref = meta.get("ref")
+    delivery = request.headers.get("x-github-delivery", "").strip()
     client = f"github:{meta['owner']}"
     concurrency = get_concurrency_limiter()
     if not concurrency.acquire(client):
         return {"accepted": False, "ignored": "concurrency limit reached"}
+    store = _store()
     job_id = ""
+    claimed = False
     try:
         manager = get_manager()
-        store = _store()
         store.cleanup_expired()
         job_id = uuid.uuid4().hex[:10]
-        job_payload = {"url": clone_url, "github": meta}
+        if delivery:
+            claimed = store.claim_webhook_delivery(delivery, job_id)
+            if not claimed:
+                concurrency.release(client)
+                return {
+                    "accepted": False,
+                    "ignored": "duplicate delivery",
+                    "delivery": delivery,
+                }
+        job_payload = {"url": clone_url, "ref": ref, "github": meta}
         store.create_job(job_id, payload=job_payload)
         with _job_clients_lock:
             _job_clients[job_id] = client
@@ -421,32 +407,13 @@ async def github_webhook(request: Request) -> dict[str, Any]:
         except Exception:  # noqa: BLE001
             pass
     except Exception:
+        if claimed:
+            store.release_webhook_delivery(delivery)
         concurrency.release(client)
         with _job_clients_lock:
             _job_clients.pop(job_id, None)
         raise
     return {"accepted": True, "job_id": job_id}
-
-
-@app.post("/api/github/pr-review")
-def github_pr_review(request: PRReviewRequest) -> dict[str, Any]:
-    job = _store().get_job(request.job_id)
-    if not job:
-        raise HTTPException(status_code=404, detail="Job not found")
-    result = job.get("result")
-    if not result:
-        raise HTTPException(status_code=400, detail="Job has no completed result")
-    try:
-        response = github_integration.post_pr_review(result, request.pr, dry_run=request.dry_run)
-        if request.create_issue and not request.dry_run:
-            owner, repo, _number = github_integration.parse_pr_ref(request.pr)
-            issue = github_integration.create_issue(result, f"{owner}/{repo}", dry_run=False)
-            response["issue"] = issue
-        return response
-    except github_integration.GitHubError as exc:
-        raise HTTPException(status_code=exc.status, detail=exc.message) from exc
-    except AnalysisError as exc:
-        raise HTTPException(status_code=400, detail=exc.message) from exc
 
 
 def run() -> None:  # pragma: no cover - uvicorn entry point

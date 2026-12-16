@@ -9,7 +9,9 @@ suite against every mutant in an isolated copy, and returns an actionable report
 - **Mutation score**, verdict and per-operator statistics.
 - **Surviving mutants** with `file:line`, a unified diff, and a plain-language
   explanation plus equivalent-mutant hints.
-- **Verified killing tests**: generated tests that pass on the original and
+- **Verified killing tests**: deterministic synthesis covers all Python AST
+  operators (using existing call templates and boundary inference), with
+  generated tests that pass on the original and
   fail on the mutant, exportable as a runnable pytest file.
 - **Optional Fireworks/Nexus LLM mutants** with rationale and LLM explanations.
 - **Iterated verified killing tests**: LLM-suggested tests are verified and
@@ -159,9 +161,11 @@ mutante analyze samples/mutante-demo --format text --no-synth
 
 Exit codes: `0` success/gate met, `2` score below `--min-score`, `1` error.
 `action.yml` and `examples/mutante.yml` provide a reusable GitHub Action that
-writes the report to the job summary, exposes `score`/`report_path` outputs and
-supports a score gate. On pull requests it automatically passes
-`--changed-since` with the base ref unless `incremental: false` is set; use
+installs Mutante from the action path, writes the report to the job summary
+(default `mutante-report.md`, configurable with `output`), exposes
+`score`/`report_path` outputs and supports a score gate. On pull requests it
+automatically passes `--changed-since` with the base ref unless
+`incremental: false` is set; use
 `actions/checkout` with `fetch-depth: 0` so the base ref is available. See
 `docs/DEPLOYMENT.md` for the container image.
 
@@ -209,10 +213,12 @@ the Markdown report. Required token scope: `pull_requests: write`,
 Set `GITHUB_WEBHOOK_SECRET` and point a GitHub repository webhook at
 `POST /api/webhooks/github` with the `pull_request` event and
 `application/json` content type. Mutante verifies `X-Hub-Signature-256`,
-queues an analysis for opened/synchronized/reopened PRs, posts a `pending`
-status and then `success`/`failure` based on `MUTANTE_STATUS_MIN_SCORE`
-(default 70). Set `MUTANTE_WEBHOOK_COMMENT=1` to also post the PR review
-comment, and `MUTANTE_PUBLIC_URL` for the status target link. Each completed
+queues an analysis for opened/synchronized/reopened PRs, checks out the PR
+head via `refs/pull/<n>/head`, ignores draft PRs and duplicate delivery ids,
+posts a `pending` status and then `success`/`failure` based on
+`MUTANTE_STATUS_MIN_SCORE` (default 70). Set `MUTANTE_WEBHOOK_COMMENT=1` to
+also post the PR review comment, and `MUTANTE_PUBLIC_URL` for the status
+target link. Each completed
 job exposes an SVG badge at `/api/badge/{job_id}.svg` with a Markdown snippet
 shown in the UI.
 

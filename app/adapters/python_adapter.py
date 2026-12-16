@@ -9,6 +9,22 @@ from typing import Any
 from .. import mutator
 from .base import LanguageAdapter
 
+SKIP_TEST_DIRS = {
+    ".git",
+    ".venv",
+    "venv",
+    "env",
+    "node_modules",
+    "worktrees",
+    "build",
+    "dist",
+    "__pycache__",
+    ".tox",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".pytest_cache",
+}
+
 
 class PythonAdapter(LanguageAdapter):
     name = "python"
@@ -17,7 +33,13 @@ class PythonAdapter(LanguageAdapter):
     def test_files(self, repo: Path) -> list[Path]:
         files: list[Path] = []
         for path in sorted(repo.rglob("*.py")):
-            if ".git" in path.parts or path.is_symlink():
+            if path.is_symlink():
+                continue
+            parts = path.relative_to(repo).parts
+            if any(
+                part in SKIP_TEST_DIRS or (part.startswith(".") and part != ".")
+                for part in parts[:-1]
+            ):
                 continue
             if path.name.startswith("test_") or path.name.endswith("_test.py"):
                 files.append(path)

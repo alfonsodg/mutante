@@ -25,6 +25,10 @@ inputs:
     description: Report format (md, json or text)
     required: false
     default: md
+  output:
+    description: Report output path
+    required: false
+    default: mutante-report.md
   operators:
     description: Comma-separated operator allowlist
     required: false
@@ -60,7 +64,7 @@ runs:
       shell: bash
       run: |
         python -m pip install --upgrade pip
-        python -m pip install -e .
+        python -m pip install -e "${{ github.action_path }}"
     - name: Run Mutante
       shell: bash
       env:
@@ -70,10 +74,11 @@ runs:
         INPUT_TIMEOUT: ${{ inputs.timeout }}
         INPUT_MIN_SCORE: ${{ inputs.min_score }}
         INPUT_FORMAT: ${{ inputs.format }}
+        INPUT_OUTPUT: ${{ inputs.output }}
         INPUT_OPERATORS: ${{ inputs.operators }}
         INPUT_SANDBOX: ${{ inputs.sandbox }}
         INPUT_USE_COVERAGE: ${{ inputs.use_coverage }}
         INPUT_INCREMENTAL: ${{ inputs.incremental }}
         INPUT_COMMENT: ${{ inputs.comment }}
         GITHUB_TOKEN: ${{ inputs.github_token }}
-      run: python scripts/github_action.py
+      run: python "${{ github.action_path }}/scripts/github_action.py"

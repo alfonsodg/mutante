@@ -63,6 +63,11 @@ class JobStore:
                     count INTEGER NOT NULL DEFAULT 0,
                     PRIMARY KEY(api_key, day)
                 );
+                CREATE TABLE IF NOT EXISTS webhook_deliveries (
+                    delivery_id TEXT PRIMARY KEY,
+                    job_id TEXT NOT NULL,
+                    created_at REAL NOT NULL
+                );
                 """
             )
 
@@ -295,11 +300,30 @@ class JobStore:
                 "AND status IN ('done', 'error', 'cancelled')",
                 (cutoff,),
             )
+            conn.execute(
+                "DELETE FROM webhook_deliveries WHERE created_at < ?",
+                (cutoff,),
+            )
             return int(cursor.rowcount or 0)
 
-    def consume_quota(
-        self, api_key: str, limit: int, day: str | None = None
-    ) -> tuple[bool, int]:
+    def claim_webhook_delivery(self, delivery_id: str, job_id: str) -> bool:
+        """Record a delivery id; return False when it was already claimed."""
+        with self._lock, self._connect() as conn:
+            cursor = conn.execute(
+                "INSERT OR IGNORE INTO webhook_deliveries "
+                "(delivery_id, job_id, created_at) VALUES (?, ?, ?)",
+                (delivery_id, job_id, time.time()),
+            )
+            return cursor.rowcount > 0
+
+    def release_webhook_delivery(self, delivery_id: str) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "DELETE FROM webhook_deliveries WHERE delivery_id = ?",
+                (delivery_id,),
+            )
+
+    def consume_quota(self, api_key: str, limit: int, day: str | None = None) -> tuple[bool, int]:
         day = day or time.strftime("%Y-%m-%d", time.gmtime())
         with self._lock, self._connect() as conn:
             row = conn.execute(

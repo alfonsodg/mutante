@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import os
+import re
 import shutil
 import tempfile
 import threading
@@ -18,28 +19,17 @@ from .execution import tail as _tail
 from .execution import test_env as _test_env
 from .sandbox import BaseSandbox, LocalSandbox
 
+GIT_REF_RE = re.compile(r"^[A-Za-z0-9_./-]+$")
 
-def clone_repo(
-    url: str,
-    workdir: Path,
-    timeout: int = 60,
-    cancel_event: threading.Event | None = None,
-    token: str | None = None,
-) -> Path:
-    dest = workdir / "repo"
-    cmd = ["git"]
-    if token:
-        basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
-        cmd.extend(["-c", f"http.extraHeader=AUTHORIZATION: basic {basic}"])
-    cmd.extend([
-        "clone",
-        "--depth",
-        "1",
-        "--single-branch",
-        "--no-recurse-submodules",
-        url,
-        str(dest),
-    ])
+
+def validate_git_ref(ref: str) -> str:
+    value = (ref or "").strip()
+    if not value or not GIT_REF_RE.match(value) or ".." in value or value.startswith(("-", "/")):
+        raise AnalysisError("Invalid git ref.")
+    return value
+
+
+def _git_env() -> dict[str, str]:
     safe_keys = {
         "PATH",
         "HOME",
@@ -56,15 +46,80 @@ def clone_repo(
     env["GIT_LFS_SKIP_SMUDGE"] = "1"
     env["GIT_CONFIG_NOSYSTEM"] = "1"
     env["GIT_CONFIG_GLOBAL"] = os.devnull
-    result = LocalSandbox().run(cmd, workdir, timeout, env, cancel_event)
+    return env
+
+
+def _git_base(token: str | None) -> list[str]:
+    cmd = ["git"]
+    if token:
+        basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+        cmd.extend(["-c", f"http.extraHeader=AUTHORIZATION: basic {basic}"])
+    return cmd
+
+
+def _run_git(
+    cmd: list[str],
+    cwd: Path,
+    timeout: int,
+    cancel_event: threading.Event | None,
+    token: str | None,
+    action: str,
+) -> None:
+    result = LocalSandbox().run(cmd, cwd, timeout, _git_env(), cancel_event)
     if result.cancelled:
         raise CancelledError()
+    detail = _tail(result.output.replace(token, "[REDACTED]") if token else result.output)
     if result.timed_out:
-        raise AnalysisError(
-            f"Cloning the repository timed out after {timeout}s.", _tail(result.output)
+        raise AnalysisError(f"{action} timed out after {timeout}s.", detail)
+    if result.code != 0:
+        hint = (
+            "Could not clone the repository. Check the allowlist and GITHUB_TOKEN."
+            if token
+            else "Could not clone the repository. Is it public?"
         )
-    if result.code != 0 or not dest.is_dir():
-        raise AnalysisError("Could not clone the repository. Is it public?", _tail(result.output))
+        if action != "Cloning the repository":
+            hint = f"{action} failed. Check that the ref exists and the token can read it."
+        raise AnalysisError(hint, detail)
+
+
+def clone_repo(
+    url: str,
+    workdir: Path,
+    timeout: int = 60,
+    cancel_event: threading.Event | None = None,
+    token: str | None = None,
+    ref: str | None = None,
+) -> Path:
+    dest = workdir / "repo"
+    base = _git_base(token)
+    clone_cmd = base + [
+        "clone",
+        "--depth",
+        "1",
+        "--single-branch",
+        "--no-recurse-submodules",
+        url,
+        str(dest),
+    ]
+    _run_git(clone_cmd, workdir, timeout, cancel_event, token, "Cloning the repository")
+    if not dest.is_dir():
+        raise AnalysisError("Could not clone the repository. Is it public?")
+    if ref:
+        validated = validate_git_ref(ref)
+        fetch_cmd = base + [
+            "-C",
+            str(dest),
+            "fetch",
+            "--depth",
+            "1",
+            "origin",
+            validated,
+        ]
+        _run_git(fetch_cmd, workdir, timeout, cancel_event, token, "Fetching the pull request ref")
+        checkout_cmd = ["git", "-C", str(dest), "checkout", "--detach", "FETCH_HEAD"]
+        _run_git(
+            checkout_cmd, workdir, timeout, cancel_event, token, "Checking out the pull request ref"
+        )
     return dest
 
 

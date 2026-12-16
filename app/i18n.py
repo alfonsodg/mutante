@@ -95,6 +95,11 @@ EXPLANATIONS_ES: dict[str, str] = {
         "Todas las pruebas siguen pasando con el error propuesto por el LLM en {where}: "
         "`{before}` -> `{after}`."
     ),
+    "call_swap": (
+        "Todas las pruebas siguen pasando cuando `{before}` se sustituye por `{after}` "
+        "en {where}. Ninguna prueba cubre entradas en las que la llamada intercambiada "
+        "produce un resultado distinto."
+    ),
 }
 
 BOUNDARY_HINTS_ES = {

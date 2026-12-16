@@ -58,15 +58,29 @@ def test_verify_test_candidate_accepts_killing_and_rejects_passing(tmp_path):
     assert "also passed" in rejected["reason"]
 
 
-def test_synthesize_falls_back_for_non_compare(tmp_path):
+def test_synthesize_verifies_non_compare_killing_test(tmp_path):
     repo = _copy_sample(tmp_path)
     mutants = mutator.generate_mutants(repo, max_mutants=50)
-    other = next(m for m in mutants if m["operator"] != "compare")
+    other = next(m for m in mutants if m["operator"] == "binop")
     scratch = tmp_path / "scratch"
     scratch.mkdir()
     result = test_synth.synthesize_test(repo, other, LocalSandbox(), scratch, timeout=10)
+    assert result["test_verified"] is True
+    assert result["test_verification"]["reason"] == "verified"
+
+
+def test_synthesize_falls_back_without_call_template(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "mod.py").write_text("def f(x):\n    return x + 1\n", encoding="utf-8")
+    (repo / "test_mod.py").write_text("def test_placeholder():\n    assert True\n", encoding="utf-8")
+    mutants = mutator.generate_mutants(repo, max_mutants=10)
+    mutant = next(m for m in mutants if m["operator"] == "binop")
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    result = test_synth.synthesize_test(repo, mutant, LocalSandbox(), scratch, timeout=5)
     assert result["test_verified"] is False
-    assert "skipped" in result["test_verification"]["reason"]
+    assert "no call template" in result["test_verification"]["reason"]
 
 
 def test_synthesize_rejects_candidate_that_passes_on_both(tmp_path):

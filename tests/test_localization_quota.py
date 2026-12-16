@@ -1,9 +1,11 @@
 import time
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
-from app import ingest, main, runner, security, store
+from app import ingest, main, report, runner, security, store
+from app.errors import AnalysisError
 from app.sandbox import RunResult
 
 SAMPLE = Path(__file__).resolve().parent.parent / "samples" / "mutante-demo"
@@ -143,3 +145,63 @@ def test_clone_repo_uses_auth_header_for_private_token(tmp_path, monkeypatch):
     assert "-c" in cmd
     assert any("http.extraHeader=AUTHORIZATION: basic" in part for part in cmd)
     assert "ghp_secret_token" not in " ".join(cmd)
+
+
+def test_clone_repo_fetches_ref_and_redacts_token_on_error(tmp_path, monkeypatch):
+    commands = []
+
+    def fake_run(self, cmd, cwd, timeout, env=None, cancel_event=None):
+        commands.append(list(cmd))
+        if "clone" in cmd:
+            (Path(cwd) / "repo").mkdir(parents=True, exist_ok=True)
+        return RunResult(0, "ok")
+
+    monkeypatch.setattr(ingest.LocalSandbox, "run", fake_run)
+    dest = ingest.clone_repo(
+        "https://github.com/acme/private.git",
+        tmp_path,
+        timeout=10,
+        token="ghp_secret_token",
+        ref="refs/pull/7/head",
+    )
+    assert dest.is_dir()
+    assert any("refs/pull/7/head" in part for part in commands[1])
+    assert "FETCH_HEAD" in commands[2]
+
+    def failing_run(self, cmd, cwd, timeout, env=None, cancel_event=None):
+        return RunResult(1, "fatal: repository not found ghp_secret_token")
+
+    monkeypatch.setattr(ingest.LocalSandbox, "run", failing_run)
+    with pytest.raises(AnalysisError) as excinfo:
+        ingest.clone_repo(
+            "https://github.com/acme/private.git",
+            tmp_path,
+            timeout=10,
+            token="ghp_secret_token",
+        )
+    assert "GITHUB_TOKEN" in excinfo.value.message
+    assert "ghp_secret_token" not in (excinfo.value.output or "")
+
+
+def test_validate_git_ref_rejects_option_injection():
+    with pytest.raises(AnalysisError):
+        ingest.validate_git_ref("--upload-pack=evil")
+    with pytest.raises(AnalysisError):
+        ingest.validate_git_ref("refs/../main")
+    assert ingest.validate_git_ref("refs/pull/7/head") == "refs/pull/7/head"
+
+
+def test_call_swap_explanation_is_not_duplicated_and_is_localised():
+    mutant = {
+        "operator": "call_swap",
+        "before": "max(a, b)",
+        "after": "min(a, b)",
+        "file": "mod.py",
+        "line": 3,
+        "extra": {},
+    }
+    english, _ = report.explain(mutant, locale="en")
+    assert english.count("All tests still pass") == 1
+    spanish, _ = report.explain(mutant, locale="es")
+    assert "Todas las pruebas siguen pasando" in spanish
+    assert "resultado distinto" in spanish

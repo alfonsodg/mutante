@@ -16,6 +16,14 @@ def _load_action():
     return module
 
 
+def test_action_uses_action_path_and_declares_output():
+    action = (ROOT / "action.yml").read_text(encoding="utf-8")
+    assert 'pip install -e "${{ github.action_path }}"' in action
+    assert 'python "${{ github.action_path }}/scripts/github_action.py"' in action
+    assert "INPUT_OUTPUT: ${{ inputs.output }}" in action
+    assert "  output:\n" in action
+
+
 def test_action_missing_source_returns_error(monkeypatch):
     action = _load_action()
     monkeypatch.delenv("INPUT_URL", raising=False)

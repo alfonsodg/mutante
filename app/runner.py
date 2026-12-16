@@ -91,6 +91,7 @@ def analyze(
     changed_since: str | None = None,
     workers: int | None = None,
     locale: str | None = None,
+    ref: str | None = None,
 ) -> dict[str, Any]:
     started = time.monotonic()
     max_mutants = max_mutants or env_int("MUTANTE_MAX_MUTANTS", 20, 1, 40)
@@ -134,6 +135,7 @@ def analyze(
                 temp_root,
                 cancel_event=cancel_event,
                 token=private_clone_token(normalized),
+                ref=ref,
             )
             progress("baseline", "Detecting runner and running baseline tests…", 0, 0)
 

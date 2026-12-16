@@ -218,8 +218,6 @@ def synthesize_test(
             "reason": "synthesis skipped for this mutation type",
         },
     }
-    if mutant.get("operator") != "compare":
-        return fallback
     rel_file = mutant["file"]
     file_path = repo / rel_file
     try:
@@ -234,20 +232,25 @@ def synthesize_test(
         return fallback
     func_args, defaults = _function_args(func)
     constants = _module_constants(tree)
-    boundary = _boundary_value(mutant, constants, func_args)
-    if boundary is None:
-        fallback["test_verification"]["reason"] = "could not infer boundary argument"
-        return fallback
-    arg_name, boundary_val = boundary
+    boundary = None
+    if mutant.get("operator") == "compare":
+        boundary = _boundary_value(mutant, constants, func_args)
+        if boundary is None:
+            fallback["test_verification"]["reason"] = "could not infer boundary argument"
+            return fallback
+    arg_name = boundary[0] if boundary else None
+    boundary_val = boundary[1] if boundary else None
     template = _find_call_template(repo, func.name, func_args) or {}
     values: list[Any] = []
     for arg in func_args:
-        if arg == arg_name:
+        if arg_name is not None and arg == arg_name:
             values.append(boundary_val)
             continue
         raw = template.get(arg) or defaults.get(arg)
         if raw is None:
-            fallback["test_verification"]["reason"] = f"no value for argument {arg}"
+            fallback["test_verification"]["reason"] = (
+                "no call template found" if not template else f"no value for argument {arg}"
+            )
             return fallback
         try:
             values.append(ast.literal_eval(raw))
@@ -329,6 +332,7 @@ def synthesize_test(
             if path is not None:
                 shutil.rmtree(path.parent, ignore_errors=True)
 
+
 def _test_rel_path(repo: Path, filename: str) -> str:
     test_dir_rel = "tests"
     for candidate in sorted(repo.rglob("*.py")):
@@ -365,9 +369,7 @@ def verify_test_candidate(
         test_path = original_copy / test_rel
         test_path.parent.mkdir(parents=True, exist_ok=True)
         test_path.write_text(test_code, encoding="utf-8")
-        code, timed_out, output = _run_single_test(
-            original_copy, test_rel, sandbox, timeout
-        )
+        code, timed_out, output = _run_single_test(original_copy, test_rel, sandbox, timeout)
         if timed_out or code != 0:
             verification["reason"] = "candidate test failed on original repo"
             verification["output_tail"] = (output or "")[-600:]
@@ -375,15 +377,11 @@ def verify_test_candidate(
         verification["passed_on_original"] = True
 
         mutant_copy = _copy_repo(repo, scratch_root)
-        (mutant_copy / mutant["file"]).write_text(
-            mutant["_mutated_source"], encoding="utf-8"
-        )
+        (mutant_copy / mutant["file"]).write_text(mutant["_mutated_source"], encoding="utf-8")
         mutant_test = mutant_copy / test_rel
         mutant_test.parent.mkdir(parents=True, exist_ok=True)
         mutant_test.write_text(test_code, encoding="utf-8")
-        code, timed_out, output = _run_single_test(
-            mutant_copy, test_rel, sandbox, timeout
-        )
+        code, timed_out, output = _run_single_test(mutant_copy, test_rel, sandbox, timeout)
         if not timed_out and code != 0:
             verification["failed_on_mutant"] = True
             verification["reason"] = "verified"
@@ -397,4 +395,3 @@ def verify_test_candidate(
         for path in (original_copy, mutant_copy):
             if path is not None:
                 shutil.rmtree(path.parent, ignore_errors=True)
-
