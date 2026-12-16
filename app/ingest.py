@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import os
 import shutil
 import tempfile
@@ -23,10 +24,14 @@ def clone_repo(
     workdir: Path,
     timeout: int = 60,
     cancel_event: threading.Event | None = None,
+    token: str | None = None,
 ) -> Path:
     dest = workdir / "repo"
-    cmd = [
-        "git",
+    cmd = ["git"]
+    if token:
+        basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+        cmd.extend(["-c", f"http.extraHeader=AUTHORIZATION: basic {basic}"])
+    cmd.extend([
         "clone",
         "--depth",
         "1",
@@ -34,7 +39,7 @@ def clone_repo(
         "--no-recurse-submodules",
         url,
         str(dest),
-    ]
+    ])
     safe_keys = {
         "PATH",
         "HOME",

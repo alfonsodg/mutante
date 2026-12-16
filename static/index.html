@@ -14,36 +14,46 @@
       <span class="logo" aria-hidden="true">&#129514;</span>
       <div>
         <h1>Mutante</h1>
-        <p class="tagline">Paste a Python or JS repo. See which bugs your tests don't catch.</p>
+        <p class="tagline" data-i18n="tagline">Paste a Python or JS repo. See which bugs your tests don't catch.</p>
       </div>
     </div>
-    <a class="ghost" href="https://github.com/alfonsodg/mutante" target="_blank" rel="noreferrer">GitHub</a>
+    <div class="topbar-actions">
+      <label class="sr-only" for="lang-select">Language</label>
+      <select id="lang-select" aria-label="Language">
+        <option value="en">EN</option>
+        <option value="es">ES</option>
+      </select>
+      <a class="ghost" href="https://github.com/alfonsodg/mutante" target="_blank" rel="noreferrer">GitHub</a>
+    </div>
   </header>
 
   <main id="main-content">
     <section class="panel hero" aria-labelledby="analyze-heading">
       <h2 id="analyze-heading" class="sr-only">Analyze a repository</h2>
       <form id="analyze-form" autocomplete="off">
-        <label for="repo-url">Public GitHub repository URL</label>
+        <label for="repo-url" data-i18n="repo-label">Public GitHub repository URL</label>
         <div class="input-row">
           <input id="repo-url" name="url" type="url" placeholder="https://github.com/owner/repo" required />
-          <button type="submit" class="btn primary" id="analyze-btn">Analyze repo</button>
+          <button type="submit" class="btn primary" id="analyze-btn" data-i18n="analyze">Analyze repo</button>
         </div>
         <div class="hero-foot">
-          <button type="button" class="btn ghost" id="sample-btn">Try the sample repo</button>
-          <span class="hint">Python + pytest &middot; JS/TS experimental &middot; shallow clone &middot; isolated copy per mutant</span>
+          <button type="button" class="btn ghost" id="sample-btn" data-i18n="sample">Try the sample repo</button>
+          <span class="hint" data-i18n="hint">Python + pytest &middot; JS/TS experimental &middot; shallow clone &middot; isolated copy per mutant</span>
         </div>
         <details class="advanced">
-          <summary>Advanced options</summary>
+          <summary data-i18n="advanced">Advanced options</summary>
           <div class="advanced-grid">
-            <label for="max-mutants">Max mutants
+            <label for="max-mutants"><span data-i18n="max-mutants">Max mutants</span>
               <input id="max-mutants" type="number" min="1" max="40" value="20" />
             </label>
-            <label for="timeout-per-mutant">Timeout per mutant (s)
+            <label for="timeout-per-mutant"><span data-i18n="timeout">Timeout per mutant (s)</span>
               <input id="timeout-per-mutant" type="number" min="1" max="60" value="10" />
             </label>
-            <label class="check-label"><input id="use-coverage" type="checkbox" /> Focus on covered lines (Python)</label>
-            <label class="check-label"><input id="synth-enabled" type="checkbox" checked /> Verify killing tests</label>
+            <label class="check-label"><input id="use-coverage" type="checkbox" /> <span data-i18n="coverage">Focus on covered lines (Python)</span></label>
+            <label class="check-label"><input id="synth-enabled" type="checkbox" checked /> <span data-i18n="synth">Verify killing tests</span></label>
+            <label for="workers">Workers
+              <input id="workers" type="number" min="1" max="8" value="2" />
+            </label>
           </div>
         </details>
       </form>
@@ -60,7 +70,7 @@
     </section>
 
     <section id="error-panel" class="panel error-panel hidden" role="alert">
-      <h2>Could not analyze this repo</h2>
+      <h2 data-i18n="error-title">Could not analyze this repo</h2>
       <p id="error-message"></p>
       <pre id="error-output" class="output hidden"></pre>
     </section>
@@ -68,7 +78,7 @@
     <section id="results" class="hidden" aria-label="Analysis results">
       <div class="score-grid">
         <div class="panel score-card">
-          <p class="eyebrow">Mutation score</p>
+          <p class="eyebrow" data-i18n="eyebrow">Mutation score</p>
           <div class="score-line">
             <span id="score-value">0%</span>
             <span id="score-fraction" class="muted"></span>
@@ -77,56 +87,59 @@
           <p id="repo-meta" class="muted small"></p>
           <p id="result-badges" class="result-badges"></p>
           <div id="warnings" class="warnings hidden" role="status"></div>
+          <p id="exec-summary" class="muted small"></p>
+          <div id="comparison-box" class="warnings hidden"></div>
+          <div id="badge-box" class="badge-box hidden"></div>
         </div>
         <div class="stat-cards">
-          <div class="panel stat"><span id="stat-total" class="stat-num">0</span><span class="stat-label">mutants generated</span></div>
-          <div class="panel stat good"><span id="stat-killed" class="stat-num">0</span><span class="stat-label">killed by tests</span></div>
-          <div class="panel stat bad"><span id="stat-survived" class="stat-num">0</span><span class="stat-label">survived (bugs missed)</span></div>
-          <div class="panel stat"><span id="stat-timeout" class="stat-num">0</span><span class="stat-label">timed out</span></div>
-          <div class="panel stat"><span id="stat-error" class="stat-num">0</span><span class="stat-label">runner errors</span></div>
+          <div class="panel stat"><span id="stat-total" class="stat-num">0</span><span class="stat-label" data-i18n="stat-total">mutants generated</span></div>
+          <div class="panel stat good"><span id="stat-killed" class="stat-num">0</span><span class="stat-label" data-i18n="stat-killed">killed by tests</span></div>
+          <div class="panel stat bad"><span id="stat-survived" class="stat-num">0</span><span class="stat-label" data-i18n="stat-survived">survived (bugs missed)</span></div>
+          <div class="panel stat"><span id="stat-timeout" class="stat-num">0</span><span class="stat-label" data-i18n="stat-timeout">timed out</span></div>
+          <div class="panel stat"><span id="stat-error" class="stat-num">0</span><span class="stat-label" data-i18n="stat-error">runner errors</span></div>
         </div>
       </div>
 
       <section class="panel" aria-labelledby="operator-stats-title">
-        <h2 id="operator-stats-title" class="section-title">Score by operator</h2>
+        <h2 id="operator-stats-title" class="section-title" data-i18n="operator-title">Score by operator</h2>
         <div id="operator-stats" class="operator-stats"></div>
       </section>
 
       <div class="panel toolbar">
         <div>
-          <h2 class="section-title">Surviving mutants</h2>
-          <p class="muted small">Each survivor is a change your test suite accepted without failing.</p>
+          <h2 class="section-title" data-i18n="survivors-title">Surviving mutants</h2>
+          <p class="muted small" data-i18n="survivors-desc">Each survivor is a change your test suite accepted without failing.</p>
         </div>
         <div class="toolbar-actions">
-          <button type="button" class="btn ghost" id="export-md">Download Markdown</button>
-          <button type="button" class="btn ghost" id="export-json">Download JSON</button>
-          <button type="button" class="btn ghost" id="export-tests">Download killing tests</button>
+          <button type="button" class="btn ghost" id="export-md" data-i18n="export-md">Download Markdown</button>
+          <button type="button" class="btn ghost" id="export-json" data-i18n="export-json">Download JSON</button>
+          <button type="button" class="btn ghost" id="export-tests" data-i18n="export-tests">Download killing tests</button>
         </div>
       </div>
 
       <div class="panel filter-bar" aria-label="Survivor filters">
         <div class="filter-field">
-          <label for="survivor-search">Search</label>
+          <label for="survivor-search" data-i18n="search">Search</label>
           <input id="survivor-search" type="search" placeholder="file, function, explanation…" />
         </div>
         <div class="filter-field">
-          <label for="operator-filter">Operator</label>
-          <select id="operator-filter"><option value="">All operators</option></select>
+          <label for="operator-filter" data-i18n="operator-filter">Operator</label>
+          <select id="operator-filter"><option value="" data-i18n="all-operators">All operators</option></select>
         </div>
         <div class="filter-field">
-          <label for="confidence-filter">Confidence</label>
+          <label for="confidence-filter" data-i18n="confidence-filter">Confidence</label>
           <select id="confidence-filter">
-            <option value="">Any confidence</option>
-            <option value="high">High</option>
-            <option value="medium">Medium</option>
+            <option value="" data-i18n="any-confidence">Any confidence</option>
+            <option value="high" data-i18n="confidence-high">High</option>
+            <option value="medium" data-i18n="confidence-medium">Medium</option>
           </select>
         </div>
         <div class="filter-field">
-          <label for="survivor-sort">Sort</label>
+          <label for="survivor-sort" data-i18n="sort">Sort</label>
           <select id="survivor-sort">
-            <option value="file">File / line</option>
-            <option value="operator">Operator</option>
-            <option value="confidence">Confidence</option>
+            <option value="file" data-i18n="sort-file">File / line</option>
+            <option value="operator" data-i18n="sort-operator">Operator</option>
+            <option value="confidence" data-i18n="sort-confidence">Confidence</option>
           </select>
         </div>
         <p id="filter-count" class="muted small" aria-live="polite"></p>
@@ -135,12 +148,12 @@
       <div id="survivors-list" class="cards"></div>
 
       <section class="panel pr-panel" aria-labelledby="pr-title">
-        <h2 id="pr-title" class="section-title">Post to GitHub PR</h2>
-        <p class="muted small">Preview inline review comments for surviving mutants on changed lines. Token is configured server-side.</p>
+        <h2 id="pr-title" class="section-title" data-i18n="pr-title">Post to GitHub PR</h2>
+        <p class="muted small" data-i18n="pr-desc">Preview inline review comments for surviving mutants on changed lines. Token is configured server-side.</p>
         <div class="input-row">
           <label class="sr-only" for="pr-ref">Pull request reference</label>
           <input id="pr-ref" type="text" placeholder="owner/repo#123" />
-          <button type="button" class="btn ghost" id="pr-preview">Preview PR comment</button>
+          <button type="button" class="btn ghost" id="pr-preview" data-i18n="pr-button">Preview PR comment</button>
         </div>
         <pre id="pr-output" class="output hidden"></pre>
       </section>
@@ -154,20 +167,21 @@
     <section class="panel history-panel" aria-labelledby="history-title">
       <div class="toolbar">
         <div>
-          <h2 id="history-title" class="section-title">Recent analyses</h2>
-          <p class="muted small">Stored in SQLite and kept across restarts.</p>
+          <h2 id="history-title" class="section-title" data-i18n="history-title">Recent analyses</h2>
+          <p class="muted small" data-i18n="history-desc">Stored in SQLite and kept across restarts.</p>
         </div>
-        <button type="button" class="btn ghost small" id="refresh-history">Refresh</button>
+        <button type="button" class="btn ghost small" id="refresh-history" data-i18n="refresh">Refresh</button>
       </div>
       <div id="history-list" class="history-list"><p class="muted small">Loading…</p></div>
     </section>
   </main>
 
   <footer class="footer">
-    <span>Mutante &middot; built for the Fireworks Ultra-fast Buildathon</span>
-    <span class="muted">Docker sandbox optional &middot; local mode runs in temp copies with timeouts.</span>
+    <span data-i18n="footer">Mutante &middot; built for the Fireworks Ultra-fast Buildathon</span>
+    <span class="muted" data-i18n="footer-muted">Docker sandbox optional &middot; local mode runs in temp copies with timeouts.</span>
   </footer>
 
+  <script src="/static/i18n.js"></script>
   <script src="/static/render.js"></script>
   <script src="/static/app.js"></script>
 </body>

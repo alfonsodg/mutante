@@ -8,6 +8,7 @@ import threading
 import time
 from pathlib import Path
 
+from .config import env_bool, env_str
 from .errors import AnalysisError
 
 GITHUB_RE = re.compile(
@@ -42,6 +43,29 @@ def validate_github_url(url: str) -> str:
     if owner in {".", ".."} or repo in {".", ".."}:
         raise AnalysisError("Invalid GitHub repository URL.")
     return f"https://github.com/{owner}/{repo}.git"
+
+
+def private_repo_allowed(url: str) -> bool:
+    """Return True when a repo slug is allowlisted for private cloning."""
+    if not env_bool("MUTANTE_ALLOW_PRIVATE", False):
+        return False
+    match = GITHUB_RE.match((url or "").strip())
+    if not match:
+        return False
+    slug = f"{match.group(1)}/{match.group(2)}".lower()
+    allowed = {
+        item.strip().lower()
+        for item in env_str("MUTANTE_PRIVATE_REPOS", "").split(",")
+        if item.strip()
+    }
+    return slug in allowed
+
+
+def private_clone_token(url: str) -> str | None:
+    if not private_repo_allowed(url):
+        return None
+    token = env_str("GITHUB_TOKEN", "").strip()
+    return token or None
 
 
 def secret_values(env: dict[str, str] | None = None) -> list[str]:

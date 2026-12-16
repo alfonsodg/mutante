@@ -53,6 +53,18 @@ def build_parser() -> argparse.ArgumentParser:
     )
     analyze_parser.add_argument("--use-coverage", action="store_true")
     analyze_parser.add_argument(
+        "--locale",
+        choices=["en", "es"],
+        default=None,
+        help="Report language (en or es)",
+    )
+    analyze_parser.add_argument(
+        "--workers",
+        type=int,
+        default=None,
+        help="Parallel mutant workers (1-8)",
+    )
+    analyze_parser.add_argument(
         "--changed-since",
         default=None,
         help="Only mutate lines changed relative to this git ref",
@@ -111,6 +123,8 @@ def run_analyze(args: argparse.Namespace) -> int:
             synth_enabled=False if args.no_synth else None,
             sandbox_backend=args.sandbox,
             changed_since=args.changed_since,
+            workers=args.workers,
+            locale=args.locale,
         )
     except AnalysisError as exc:
         print(f"error: {exc.message}", file=sys.stderr)

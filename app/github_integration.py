@@ -309,3 +309,81 @@ def create_issue(
     finally:
         if owns_client:
             http.close()
+
+def post_status(
+    result: dict[str, Any] | None,
+    meta: dict[str, Any],
+    state: str = "success",
+    description: str | None = None,
+    context: str = "mutante/mutation-score",
+    target_url: str | None = None,
+    token: str | None = None,
+    client: httpx.Client | None = None,
+    base_url: str | None = None,
+) -> dict[str, Any]:
+    """Post a GitHub commit status for a webhook-triggered PR analysis."""
+    owner = meta.get("owner") or ""
+    sha = meta.get("sha") or ""
+    if "/" not in owner or not sha:
+        raise GitHubError("Webhook metadata is missing owner or head SHA.", 400)
+    effective_token = token or env_str("GITHUB_TOKEN")
+    if not effective_token:
+        raise GitHubError("GITHUB_TOKEN is not configured.", 400)
+    if description is None:
+        if result is None:
+            description = "Mutante is analyzing this pull request."
+        else:
+            summary = result.get("summary") or {}
+            description = (
+                f"Mutation score {summary.get('score', 0)}% — "
+                f"{summary.get('killed', 0)} killed, "
+                f"{summary.get('survived', 0)} survived"
+            )
+    description = description[:140]
+    api = (base_url or env_str("GITHUB_API_URL", "https://api.github.com")).rstrip("/")
+    payload: dict[str, Any] = {
+        "state": state,
+        "description": description,
+        "context": context,
+    }
+    target = target_url or env_str("MUTANTE_PUBLIC_URL", "")
+    if target:
+        payload["target_url"] = target
+    owns_client = client is None
+    http = client or httpx.Client(timeout=20)
+    try:
+        created = _request(
+            http,
+            "POST",
+            f"{api}/repos/{owner}/statuses/{sha}",
+            effective_token,
+            json=payload,
+        )
+        return {
+            "posted": True,
+            "state": state,
+            "context": context,
+            "status_id": created.get("id") if isinstance(created, dict) else None,
+        }
+    finally:
+        if owns_client:
+            http.close()
+
+def notify_webhook_result(result: dict[str, Any], meta: dict[str, Any]) -> None:
+    """Post the final commit status (and optional PR review) for a webhook run."""
+    try:
+        score = int((result.get("summary") or {}).get("score", 0))
+        min_score = int(env_str("MUTANTE_STATUS_MIN_SCORE", "70"))
+        state = "success" if score >= min_score else "failure"
+        post_status(result, meta, state=state)
+    except Exception:  # noqa: BLE001
+        pass
+    if env_str("MUTANTE_WEBHOOK_COMMENT", "") in {"1", "true", "True"}:
+        owner = meta.get("owner") or ""
+        pr = meta.get("pr")
+        if "/" in owner and pr:
+            try:
+                post_pr_review(result, f"{owner}#{pr}", dry_run=False)
+            except Exception:  # noqa: BLE001
+                pass
+

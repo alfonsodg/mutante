@@ -40,7 +40,7 @@ function renderDiff(diffText) {
 function survivorCard(m) {
   const badges = [];
   if (m.source === "llm") badges.push(`<span class="source-badge llm">LLM</span>`);
-  if (m.test_verified) badges.push(`<span class="verified-badge">✓ verified test</span>`);
+  if (m.test_verified) badges.push(`<span class="verified-badge">✓ ${esc(t("verified-test"))}</span>`);
   if (m.possible_equivalent) badges.push(`<span class="equivalent-badge" title="${esc(m.equivalent_reason || "")}">possible equivalent</span>`);
   const rationale = m.rationale ? `<p class="rationale"><strong>Why this bug is realistic:</strong> ${esc(m.rationale)}</p>` : "";
   const verification = !m.test_verified && m.test_verification?.reason
@@ -64,8 +64,8 @@ function survivorCard(m) {
         <pre class="diff" aria-label="Unified diff">${renderDiff(m.diff)}</pre>
         <div class="test-block">
           <div class="test-head">
-            <h3>Test that kills it${m.test_verified ? " · verified" : ""}</h3>
-            <button type="button" class="ghost small copy-btn" data-copy="${esc(m.suggested_test)}">Copy test</button>
+            <h3>${esc(t("kills-title"))}${m.test_verified ? ` · ${esc(t("verified"))}` : ""}</h3>
+            <button type="button" class="ghost small copy-btn" data-copy="${esc(m.suggested_test)}">${esc(t("copy-test"))}</button>
           </div>
           <pre class="code">${esc(m.suggested_test)}</pre>
           ${verification}
@@ -99,7 +99,7 @@ function renderSurvivors() {
     if (sort === "confidence") return String(b.confidence).localeCompare(String(a.confidence)) || a.file.localeCompare(b.file);
     return a.file.localeCompare(b.file) || a.line - b.line;
   });
-  $("filter-count").textContent = `${survivors.length} of ${getSurvivors().length} survivors shown`;
+  $("filter-count").textContent = `${survivors.length} / ${getSurvivors().length}`;
   $("survivors-list").innerHTML = survivors.length
     ? survivors.map(survivorCard).join("")
     : `<div class="panel"><p class="muted">No survivors match these filters.</p></div>`;
@@ -138,7 +138,7 @@ function renderResult(result) {
   const { summary } = result;
   $("score-value").textContent = `${summary.score}%`;
   const valid = summary.valid ?? summary.total;
-  $("score-fraction").textContent = `${summary.killed} / ${valid} valid mutants killed`;
+  $("score-fraction").textContent = `${summary.killed} / ${valid} ${t("valid-killed")}`;
   $("score-verdict").textContent = summary.verdict;
   const sandbox = result.sandbox?.backend || "local";
   const language = result.settings?.language || result.baseline?.language || "python";
@@ -152,7 +152,27 @@ function renderResult(result) {
   }
   if (result.settings?.llm_enabled) badges.push(`<span class="meta-badge">LLM mutants: on</span>`);
   if (result.incremental?.enabled) badges.push(`<span class="meta-badge">incremental: ${esc(result.incremental.changed_lines)} lines</span>`);
+  if (result.settings?.mutation_cache?.hits) {
+    badges.push(`<span class="meta-badge">cache: ${esc(result.settings.mutation_cache.hits)}</span>`);
+  }
   $("result-badges").innerHTML = badges.join(" ");
+  $("exec-summary").textContent = result.executive_summary || "";
+  const comparisonEl = $("comparison-box");
+  if (result.comparison) {
+    const c = result.comparison;
+    const sign = c.delta > 0 ? "+" : "";
+    comparisonEl.classList.remove("hidden");
+    comparisonEl.innerHTML = `<p>${esc(t("comparison"))}: ${esc(c.previous_score)}% → ${esc(c.current_score)}% (${sign}${esc(c.delta)}). ${esc(t("fixed-survivors"))}: ${(c.fixed_survivors || []).length} · ${esc(t("new-survivors"))}: ${(c.new_survivors || []).length}</p>`;
+  } else {
+    comparisonEl.classList.add("hidden");
+    comparisonEl.innerHTML = "";
+  }
+  const badgeBox = $("badge-box");
+  if (badgeBox && currentJobId) {
+    const badgeUrl = `${window.location.origin}/api/badge/${currentJobId}.svg`;
+    badgeBox.classList.remove("hidden");
+    badgeBox.innerHTML = `<p class="muted small">${esc(t("badge"))}</p><p><img src="${esc(badgeUrl)}" alt="Mutante mutation score" /></p><pre class="code">![Mutante mutation score](${esc(badgeUrl)})</pre>`;
+  }
   const warnings = result.warnings || [];
   const warningsEl = $("warnings");
   warningsEl.classList.toggle("hidden", warnings.length === 0);
@@ -168,7 +188,7 @@ function renderResult(result) {
 
   const resolved = result.mutants.filter((m) => m.status !== "survived");
   const iconFor = { killed: "✓", timeout: "⏱", error: "⚠" };
-  $("killed-summary").textContent = `Resolved mutants (${resolved.length})`;
+  $("killed-summary").textContent = `${t("killed-summary")} (${resolved.length})`;
   $("killed-list").innerHTML = resolved
     .map(
       (m) => `

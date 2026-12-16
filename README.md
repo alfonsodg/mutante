@@ -12,6 +12,18 @@ suite against every mutant in an isolated copy, and returns an actionable report
 - **Verified killing tests**: generated tests that pass on the original and
   fail on the mutant, exportable as a runnable pytest file.
 - **Optional Fireworks/Nexus LLM mutants** with rationale and LLM explanations.
+- **Iterated verified killing tests**: LLM-suggested tests are verified and
+  refined using failure feedback until they pass on the original and fail on
+  the mutant, with a call budget and proposal cache.
+- **Separate outcomes**: killed, survived, timeout and error, with a score
+  that excludes runner errors; flaky baselines are detected and retried.
+- **Incremental PR mode**: mutate only lines changed relative to a git ref,
+  wired into the CLI (`--changed-since`) and the GitHub Action.
+- **Run comparison and history**: executive summary, score delta against the
+  previous run for the same repo, fixed and new survivors, `/api/history`.
+- **Automation**: GitHub PR webhook, commit status checks, SVG score badge,
+  localised Spanish UI and Markdown report, API-key quotas and optional
+  private-repo allowlist.
 - **GitHub PR previews**, CLI, GitHub Action, Docker sandbox and public deploy.
 
 Built for the **Fireworks Ultra-fast Buildathon** (Indie track) using
@@ -77,11 +89,15 @@ python3 scripts/ui_check.py
    operators.
 4. **Run** — each mutant is applied to its own temporary copy and tested under a
    per-mutant timeout (`MUTANTE_TIMEOUT`, default 10s), up to 2 in parallel
-   (`MUTANTE_WORKERS`). Failing or timing out = **killed**; passing = **survived**.
+   (`MUTANTE_WORKERS`, configurable 1-8). Test failure = **killed**, passing =
+   **survived**, timeout = **timeout**, runner errors = **error**. Score is
+   `killed / (total - errors)`; timeouts count as valid but not killed. A
+   failed baseline is retried once; a pass on retry flags a flaky suite.
 5. **Synthesize & report** — survivors are enriched with explanations,
    equivalent-mutant hints and verified killing tests. Python comparison
    survivors are probed on both original and mutated copies before a test is
-   marked `test_verified`. Markdown, JSON and test exports are available.
+   marked `test_verified`. Markdown, JSON and test exports are available,
+   including an executive summary and comparison with the previous run.
 
 ## Sample repos
 
@@ -108,7 +124,9 @@ OpenAI-compatible chat completions endpoint with strict validation:
   non-fatal warning in the report.
 
 Model and timeout are configurable via `MUTANTE_LLM_MODEL` and
-`MUTANTE_LLM_TIMEOUT`. Secrets are never logged or returned.
+`MUTANTE_LLM_TIMEOUT`. `MUTANTE_LLM_MAX_CALLS` caps provider calls per run and
+`MUTANTE_LLM_CACHE=1` caches proposals by model and repo content hash. Secrets
+are never logged or returned.
 
 ## Sandbox
 
@@ -119,13 +137,17 @@ Two execution backends are available (`MUTANTE_SANDBOX=local|docker`):
   isolated; use for trusted repos or local demos.
 - **docker**: ephemeral container with `--network none`, memory/CPU/PID limits,
   read-only root, `no-new-privileges` and non-root user. Build the sandbox image
-  with `docker build -f Dockerfile.sandbox -t mutante-sandbox:0.2.0 .`.
+  with `docker build -f Dockerfile.sandbox -t mutante-sandbox:0.2.0 .`. The
+  app image bundles `git`, Node.js and the Docker CLI so it can clone public
+  repositories and drive the Docker sandbox. The live instance at
+  <https://mutante.apulab.info> runs with the Docker sandbox enabled.
 
 ## CLI and GitHub Action
 
 ```bash
 python3 -m app.cli analyze https://github.com/alfonsodg/mutante-demo \
   --format md --output report.md --min-score 70 --max-mutants 20
+python3 -m app.cli analyze . --changed-since origin/main --locale es --workers 4
 ```
 
 Or install the console script:
@@ -138,7 +160,9 @@ mutante analyze samples/mutante-demo --format text --no-synth
 Exit codes: `0` success/gate met, `2` score below `--min-score`, `1` error.
 `action.yml` and `examples/mutante.yml` provide a reusable GitHub Action that
 writes the report to the job summary, exposes `score`/`report_path` outputs and
-supports a score gate. See `docs/DEPLOYMENT.md` for the container image.
+supports a score gate. On pull requests it automatically passes
+`--changed-since` with the base ref unless `incremental: false` is set. See
+`docs/DEPLOYMENT.md` for the container image.
 
 ## API
 
@@ -150,15 +174,24 @@ supports a score gate. See `docs/DEPLOYMENT.md` for the container image.
 | `POST` | `/api/jobs/{id}/cancel` | Cancel a queued or running job |
 | `GET` | `/api/jobs/{id}/events` | SSE progress stream |
 | `GET` | `/api/jobs/{id}/killing-tests` | Download verified tests |
+| `GET` | `/api/jobs/{id}/markdown` | Localised Markdown report |
+| `GET` | `/api/badge/{id}.svg` | SVG mutation-score badge |
+| `GET` | `/api/history` | Score trend history (`repo` filter) |
 | `POST` | `/api/github/pr-review` | Dry-run or post a PR review |
+| `POST` | `/api/webhooks/github` | Signed GitHub PR webhook |
 | `GET` | `/api/health` | Health, version, sandbox and queue stats |
 | `GET` | `/` | Web UI |
 
 `/api/analyze` accepts optional `max_mutants` (1-40), `timeout_per_mutant`
-(1-60), `operators`, `use_coverage`, `synth` and `sandbox`. Jobs are stored in
-SQLite (`MUTANTE_DB_PATH`) and survive restarts. Completed jobs expire after
-`MUTANTE_JOB_TTL_HOURS`. Analysis requests are rate limited per client
-(`MUTANTE_RATE_LIMIT`, `0` disables).
+(1-60), `operators`, `use_coverage`, `synth`, `sandbox`, `workers` (1-8) and
+`locale` (`en`/`es`). Jobs are stored in SQLite (`MUTANTE_DB_PATH`) and survive
+restarts. Completed jobs expire after `MUTANTE_JOB_TTL_HOURS`. Analysis requests
+are rate limited per client (`MUTANTE_RATE_LIMIT`, `0` disables) and capped per
+client by `MUTANTE_MAX_ACTIVE_PER_CLIENT`. Responses include security headers
+(CSP, `X-Content-Type-Options`, `X-Frame-Options`, referrer and permissions
+policies); cross-origin state-changing requests are rejected unless listed in
+`MUTANTE_ALLOWED_ORIGINS`. When `MUTANTE_API_KEYS` is set, clients must send
+`X-API-Key` and each key gets `MUTANTE_QUOTA_DAILY` analyses per day.
 
 ## GitHub PR integration
 
@@ -167,8 +200,29 @@ SQLite (`MUTANTE_DB_PATH`) and survive restarts. Completed jobs expire after
 `dry_run=false` and a server-side `GITHUB_TOKEN`, it posts inline review
 comments on changed lines for matched survivors, groups the rest in the review
 summary, skips duplicates using a hidden marker, and can create an issue with
-the Markdown report. Required token scope: `pull_requests: write` and
-`issues: write` when creating issues.
+the Markdown report. Required token scope: `pull_requests: write`,
+`statuses: write` and `issues: write` when creating issues.
+
+### Automatic webhook, status checks and badge
+
+Set `GITHUB_WEBHOOK_SECRET` and point a GitHub repository webhook at
+`POST /api/webhooks/github` with the `pull_request` event and
+`application/json` content type. Mutante verifies `X-Hub-Signature-256`,
+queues an analysis for opened/synchronized/reopened PRs, posts a `pending`
+status and then `success`/`failure` based on `MUTANTE_STATUS_MIN_SCORE`
+(default 70). Set `MUTANTE_WEBHOOK_COMMENT=1` to also post the PR review
+comment, and `MUTANTE_PUBLIC_URL` for the status target link. Each completed
+job exposes an SVG badge at `/api/badge/{job_id}.svg` with a Markdown snippet
+shown in the UI.
+
+### Private repositories and quotas
+
+Public repositories work without credentials. To allow listed private repos,
+set `MUTANTE_ALLOW_PRIVATE=1`, list slugs in `MUTANTE_PRIVATE_REPOS`
+(`owner/repo,owner/other`) and provide a server-side `GITHUB_TOKEN` with
+`contents: read`; the token is passed to `git clone` through an HTTP header
+and redacted from errors. Set `MUTANTE_API_KEYS` and `MUTANTE_QUOTA_DAILY` to
+require API keys and enforce a per-key daily quota.
 
 ## Configuration
 
@@ -179,13 +233,23 @@ See `.env.example` for the full list. Common variables:
 | `MUTANTE_MAX_MUTANTS` | `20` | Max mutants per run (hard cap 40) |
 | `MUTANTE_TIMEOUT` | `10` | Seconds per mutant test run |
 | `MUTANTE_BASELINE_TIMEOUT` | `30` | Seconds for the baseline run |
-| `MUTANTE_WORKERS` | `2` | Parallel mutant runners (max 4) |
+| `MUTANTE_WORKERS` | `2` | Parallel mutant runners (1-8) |
 | `MUTANTE_MAX_CONCURRENT_JOBS` | `2` | Worker pool size for jobs |
 | `MUTANTE_SANDBOX` | `local` | `local` or `docker` |
 | `MUTANTE_USE_COVERAGE` | `0` | Restrict mutants to covered lines |
 | `MUTANTE_SYNTH_ENABLED` | `1` | Verify killing tests for survivors |
 | `MUTANTE_LLM_ENABLED` | `0` | Enable Fireworks LLM mutations |
 | `MUTANTE_DB_PATH` | `data/mutante.db` | SQLite job database |
+| `MUTANTE_CACHE` | `0` | Cache killed/survived outcomes by repo hash |
+| `MUTANTE_CACHE_PATH` | `data/mutation-cache.db` | Mutation cache SQLite |
+| `MUTANTE_FLAKY_CHECK` | `0` | Re-run original tests after killed mutants |
+| `MUTANTE_LOCALE` | `en` | Default report locale (`en` or `es`) |
+| `MUTANTE_API_KEYS` | unset | Require `X-API-Key` with these comma keys |
+| `MUTANTE_QUOTA_DAILY` | `20` | Analyses per API key per day |
+| `MUTANTE_ALLOW_PRIVATE` | `0` | Enable private-repo allowlist |
+| `MUTANTE_PRIVATE_REPOS` | unset | Comma-separated allowed private slugs |
+| `GITHUB_WEBHOOK_SECRET` | unset | HMAC secret for `/api/webhooks/github` |
+| `MUTANTE_STATUS_MIN_SCORE` | `70` | Minimum score for a green PR status |
 
 ## Benchmarks
 
@@ -195,7 +259,8 @@ JSON/Markdown results under `benchmarks/results/`.
 
 ## Scope and limitations
 
-- **Public GitHub repos** or local paths via CLI. Python + pytest and
+- **Public GitHub repos** or local paths via CLI; optional allowlisted
+  private repos with a server-side token. Python + pytest and
   JavaScript/TypeScript (experimental) are supported.
 - **Small repos**: file cap 40, 200 KB per file, default 20 mutants. Repos with
   services, credentials or heavy dependency installs are out of scope.

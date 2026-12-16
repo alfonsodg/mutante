@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from . import i18n
+
 BOUNDARY_HINTS = {
     (">", ">="): "where the two sides are equal (the boundary value itself)",
     (">=", ">"): "where the two sides are equal (the boundary value itself)",
@@ -45,7 +47,7 @@ def _equivalent_reason(mutant: dict[str, Any]) -> str | None:
     return None
 
 
-def explain(mutant: dict[str, Any]) -> tuple[str, str]:
+def explain(mutant: dict[str, Any], locale: str = "en") -> tuple[str, str]:
     """Return (plain-language explanation, confidence)."""
     op = mutant["operator"]
     before = mutant["before"].strip()
@@ -53,10 +55,13 @@ def explain(mutant: dict[str, Any]) -> tuple[str, str]:
     extra = mutant.get("extra") or {}
     where = f"{mutant['file']}:{mutant['line']}"
 
+    if i18n.normalize_locale(locale) == "es":
+        localized = i18n.explanation_es(op, before, after, where, extra)
+        if localized is not None:
+            confidence = "medium" if op in {"constant", "return", "llm"} else "high"
+            return localized, confidence
     if op == "compare":
-        hint = BOUNDARY_HINTS.get(
-            (extra.get("from_op"), extra.get("to_op")), "the boundary case"
-        )
+        hint = BOUNDARY_HINTS.get((extra.get("from_op"), extra.get("to_op")), "the boundary case")
         text = (
             f"All tests still pass when `{before}` becomes `{after}` at {where}. "
             f"No test checks {hint}, so this off-by-one bug would ship unnoticed."
@@ -140,9 +145,7 @@ def suggest_test(mutant: dict[str, Any]) -> str:
     test_name = f"test_kills_{name}_line_{line}"
 
     if op == "compare":
-        hint = BOUNDARY_HINTS.get(
-            (extra.get("from_op"), extra.get("to_op")), "the boundary input"
-        )
+        hint = BOUNDARY_HINTS.get((extra.get("from_op"), extra.get("to_op")), "the boundary input")
         left = str(extra.get("left") or "").strip()
         right = str(extra.get("right") or "").strip()
         func_args = mutant.get("func_args") or []
@@ -154,9 +157,7 @@ def suggest_test(mutant: dict[str, Any]) -> str:
             boundary = (right, left)
         if boundary:
             arg, value = boundary
-            call_args = ", ".join(
-                f"{a}={value if a == arg else '...'}" for a in func_args
-            )
+            call_args = ", ".join(f"{a}={value if a == arg else '...'}" for a in func_args)
             call = f"{name}({call_args})"
             comment = (
                 f"# Mutant at line {line}: `{before}` -> `{after}`.\n"
@@ -168,10 +169,7 @@ def suggest_test(mutant: dict[str, Any]) -> str:
                 f"# Mutant at line {line}: `{before}` -> `{after}`.\n"
                 f"# Pick inputs {hint} and assert the ORIGINAL behaviour."
             )
-        body = (
-            f"    result = {call}\n"
-            f"    assert result == ...  # expected value under `{before}`"
-        )
+        body = f"    result = {call}\n    assert result == ...  # expected value under `{before}`"
     elif op == "condition":
         comment = (
             f"# Mutant at line {line}: `{before}` -> `{after}`.\n"
@@ -268,8 +266,8 @@ def suggest_test(mutant: dict[str, Any]) -> str:
     return f"def {test_name}():\n{comment}\n{body}\n"
 
 
-def enrich_mutant(mutant: dict[str, Any]) -> dict[str, Any]:
-    explanation, confidence = explain(mutant)
+def enrich_mutant(mutant: dict[str, Any], locale: str = "en") -> dict[str, Any]:
+    explanation, confidence = explain(mutant, locale=locale)
     equivalent_reason = _equivalent_reason(mutant)
     enriched = dict(mutant)
     enriched["explanation"] = explanation
@@ -282,48 +280,87 @@ def enrich_mutant(mutant: dict[str, Any]) -> dict[str, Any]:
     return enriched
 
 
-def score_verdict(score: int) -> str:
+def score_verdict(score: int, locale: str = "en") -> str:
     if score >= 80:
-        return "Strong suite — most injected bugs were caught."
-    if score >= 50:
-        return "Needs attention — several injected bugs slipped through."
-    return "Weak suite — your tests miss many realistic bugs."
+        verdict = "Strong suite — most injected bugs were caught."
+    elif score >= 50:
+        verdict = "Needs attention — several injected bugs slipped through."
+    else:
+        verdict = "Weak suite — your tests miss many realistic bugs."
+    return i18n.localize_verdict(verdict, score, locale)
 
 
-def render_markdown(result: dict[str, Any]) -> str:
+def render_markdown(result: dict[str, Any], locale: str | None = None) -> str:
+    locale = i18n.normalize_locale(locale or result.get("locale") or "en")
     summary = result["summary"]
     sandbox = result.get("sandbox") or {}
     coverage = result.get("coverage") or {}
     lines = [
-        "# Mutante report",
+        i18n.t(locale, "report_title", "# Mutante report"),
         "",
-        f"- **Repository**: {result['repo_url']}",
-        f"- **Runner**: {result['baseline']['runner']}",
-        f"- **Baseline**: {'passed' if result['baseline']['passed'] else 'failed'}",
-        f"- **Sandbox**: {sandbox.get('backend', 'local')} (network: {sandbox.get('network', 'host')})",
-        f"- **Mutation score**: **{summary['score']}%** ({summary['killed']} killed / {summary['total']} total)",
-        f"- **Outcomes**: {summary.get('killed', 0)} killed · {summary.get('survived', 0)} survived · {summary.get('timeout', 0)} timeout · {summary.get('error', 0)} error",
-        f"- **Verdict**: {summary['verdict']}",
-        "- Score = killed / (total - errors); timeouts are valid but not killed.",
     ]
+    executive = result.get("executive_summary")
+    if executive:
+        lines.extend(
+            [i18n.t(locale, "executive_summary", "## Executive summary"), "", executive, ""]
+        )
+    comparison = result.get("comparison")
+    if comparison:
+        delta = comparison.get("delta", 0)
+        sign = "+" if delta > 0 else ""
+        lines.extend(
+            [
+                i18n.t(locale, "comparison", "## Comparison with previous run"),
+                "",
+                f"- {i18n.t(locale, 'previous_job', 'Previous job')}: `{comparison.get('previous_job_id')}` "
+                f"({comparison.get('previous_score')}%)",
+                f"- {i18n.t(locale, 'current_score', 'Current score')}: {comparison.get('current_score')}% ({sign}{delta} {i18n.t(locale, 'points', 'points')})",
+                f"- {i18n.t(locale, 'fixed_survivors', 'Fixed survivors')}: {len(comparison.get('fixed_survivors') or [])}",
+                f"- {i18n.t(locale, 'new_survivors', 'New survivors')}: {len(comparison.get('new_survivors') or [])}",
+                "",
+            ]
+        )
+        for item in comparison.get("new_survivors") or []:
+            lines.append(
+                f"- {i18n.t(locale, 'new_survivor', 'New survivor')} `{item['file']}:{item['line']}` "
+                f"`{item['before']}` -> `{item['after']}`"
+            )
+        if comparison.get("new_survivors"):
+            lines.append("")
+    lines.extend(
+        [
+            f"- **{i18n.t(locale, 'repository', 'Repository')}**: {result['repo_url']}",
+            f"- **{i18n.t(locale, 'runner', 'Runner')}**: {result['baseline']['runner']}",
+            f"- **{i18n.t(locale, 'baseline', 'Baseline')}**: {i18n.t(locale, 'passed' if result['baseline']['passed'] else 'failed', 'passed' if result['baseline']['passed'] else 'failed')}",
+            f"- **{i18n.t(locale, 'sandbox', 'Sandbox')}**: {sandbox.get('backend', 'local')} ({i18n.t(locale, 'network', 'network')}: {sandbox.get('network', 'host')})",
+            f"- **{i18n.t(locale, 'mutation_score', 'Mutation score')}**: **{summary['score']}%** ({summary['killed']} {i18n.t(locale, 'killed', 'killed')} / {summary['total']} total)",
+            f"- **{i18n.t(locale, 'outcomes', 'Outcomes')}**: {summary.get('killed', 0)} {i18n.t(locale, 'killed', 'killed')} · {summary.get('survived', 0)} {i18n.t(locale, 'survived', 'survived')} · {summary.get('timeout', 0)} timeout · {summary.get('error', 0)} error",
+            f"- **{i18n.t(locale, 'verdict', 'Verdict')}**: {summary['verdict']}",
+            f"- {i18n.t(locale, 'score_rule', 'Score = killed / (total - errors); timeouts are valid but not killed.')}",
+        ]
+    )
     incremental = result.get("incremental") or {}
     if incremental.get("enabled"):
         lines.append(
-            f"- **Incremental**: changed lines since {incremental.get('base_ref')} "
+            f"- **{i18n.t(locale, 'incremental', 'Incremental')}**: changed lines since {incremental.get('base_ref')} "
             f"({incremental.get('changed_lines', 0)} lines, "
             f"{incremental.get('skipped_by_diff', 0)} candidates skipped)"
         )
     if coverage.get("enabled"):
         lines.append(
-            f"- **Coverage-guided**: {coverage.get('covered_lines', 0)} covered lines, "
+            f"- **{i18n.t(locale, 'coverage', 'Coverage-guided')}**: {coverage.get('covered_lines', 0)} covered lines, "
             f"{coverage.get('skipped_by_coverage', 0)} candidates skipped"
         )
     for warning in result.get("warnings") or []:
-        lines.append(f"- **Warning**: {warning}")
-    lines.extend(["", "## Score by operator", ""])
+        lines.append(f"- **{i18n.t(locale, 'warning', 'Warning')}**: {warning}")
+    lines.extend(["", i18n.t(locale, "score_by_operator", "## Score by operator"), ""])
     by_operator = summary.get("by_operator") or {}
     if by_operator:
-        lines.append("| Operator | Generated | Killed | Survived | Score |")
+        lines.append(
+            f"| {i18n.t(locale, 'operator', 'Operator')} | {i18n.t(locale, 'generated', 'Generated')} | "
+            f"{i18n.t(locale, 'killed', 'Killed')} | {i18n.t(locale, 'survived', 'Survived')} | "
+            f"{i18n.t(locale, 'score', 'Score')} |"
+        )
         lines.append("| --- | --- | --- | --- | --- |")
         for key in sorted(by_operator):
             entry = by_operator[key]
@@ -332,15 +369,17 @@ def render_markdown(result: dict[str, Any]) -> str:
                 f"| {entry['survived']} | {entry['score']}% |"
             )
     else:
-        lines.append("No operator statistics available.")
-    lines.extend(["", "## Surviving mutants", ""])
+        lines.append(i18n.t(locale, "no_operator_stats", "No operator statistics available."))
+    lines.extend(["", i18n.t(locale, "surviving_mutants", "## Surviving mutants"), ""])
     survivors = [m for m in result["mutants"] if m["status"] == "survived"]
     if not survivors:
-        lines.append("No surviving mutants — every injected bug was caught.")
+        lines.append(
+            i18n.t(locale, "no_survivors", "No surviving mutants — every injected bug was caught.")
+        )
     for mutant in survivors:
         source = mutant.get("source", "ast")
         verified = mutant.get("test_verified")
-        badge = " · verified killing test" if verified else ""
+        badge = f" · {i18n.t(locale, 'verified', 'verified')}" if verified else ""
         lines.extend(
             [
                 f"### {mutant['id']} · `{mutant['file']}:{mutant['line']}` · {mutant['operator_label']} ({source}){badge}",
@@ -354,7 +393,7 @@ def render_markdown(result: dict[str, Any]) -> str:
         if mutant.get("possible_equivalent"):
             lines.extend(
                 [
-                    f"> Possible equivalent mutant: {mutant.get('equivalent_reason', '')}",
+                    f"> {i18n.t(locale, 'possible_equivalent', 'Possible equivalent mutant')}: {mutant.get('equivalent_reason', '')}",
                     "",
                 ]
             )
@@ -364,7 +403,8 @@ def render_markdown(result: dict[str, Any]) -> str:
                 mutant["diff"].rstrip(),
                 "```",
                 "",
-                "**Suggested test**" + (" (verified)" if verified else ""),
+                f"**{i18n.t(locale, 'suggested_test', 'Suggested test')}**"
+                + (f" ({i18n.t(locale, 'verified', 'verified')})" if verified else ""),
                 "",
                 "```python",
                 mutant["suggested_test"].rstrip(),
@@ -376,16 +416,16 @@ def render_markdown(result: dict[str, Any]) -> str:
         if verification and not verified:
             reason = verification.get("reason")
             if reason:
-                lines.extend([f"_Verification: {reason}_", ""])
-    for status, title in (
-        ("killed", "Killed mutants"),
-        ("timeout", "Timeout mutants"),
-        ("error", "Error mutants"),
+                lines.extend([f"_{i18n.t(locale, 'verification', 'Verification')}: {reason}_", ""])
+    for status, key, title in (
+        ("killed", "killed_mutants", "Killed mutants"),
+        ("timeout", "timeout_mutants", "Timeout mutants"),
+        ("error", "error_mutants", "Error mutants"),
     ):
         group = [m for m in result["mutants"] if m["status"] == status]
         if not group:
             continue
-        lines.extend([f"## {title}", ""])
+        lines.extend([i18n.t(locale, key, f"## {title}"), ""])
         for mutant in group:
             suffix = ""
             if status != "killed":

@@ -57,6 +57,12 @@ class JobStore:
                     FOREIGN KEY(job_id) REFERENCES jobs(id) ON DELETE CASCADE
                 );
                 CREATE INDEX IF NOT EXISTS idx_events_job ON job_events(job_id, id);
+                CREATE TABLE IF NOT EXISTS api_usage (
+                    api_key TEXT NOT NULL,
+                    day TEXT NOT NULL,
+                    count INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY(api_key, day)
+                );
                 """
             )
 
@@ -226,6 +232,42 @@ class JobStore:
             jobs.append(job)
         return jobs
 
+    def list_completed_results(self, limit: int = 200) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id, created_at, result_json FROM jobs "
+                "WHERE status = 'done' AND result_json IS NOT NULL "
+                "ORDER BY created_at DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        entries: list[dict[str, Any]] = []
+        for row in rows:
+            try:
+                result = json.loads(row["result_json"])
+            except json.JSONDecodeError:
+                continue
+            entries.append(
+                {
+                    "id": row["id"],
+                    "created_at": row["created_at"],
+                    "result": result,
+                }
+            )
+        return entries
+
+    def previous_completed_result(
+        self, repo_url: str | None, exclude_job_id: str | None = None
+    ) -> tuple[dict[str, Any], dict[str, Any]] | None:
+        if not repo_url:
+            return None
+        for entry in self.list_completed_results(limit=200):
+            if entry["id"] == exclude_job_id:
+                continue
+            result = entry.get("result") or {}
+            if result.get("repo_url") == repo_url:
+                return entry, result
+        return None
+
     def request_cancel(self, job_id: str) -> dict[str, Any] | None:
         return self.update_job(job_id, cancel_requested=True)
 
@@ -254,6 +296,34 @@ class JobStore:
                 (cutoff,),
             )
             return int(cursor.rowcount or 0)
+
+    def consume_quota(
+        self, api_key: str, limit: int, day: str | None = None
+    ) -> tuple[bool, int]:
+        day = day or time.strftime("%Y-%m-%d", time.gmtime())
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT count FROM api_usage WHERE api_key = ? AND day = ?",
+                (api_key, day),
+            ).fetchone()
+            used = int(row["count"]) if row else 0
+            if used >= limit:
+                return False, used
+            conn.execute(
+                "INSERT INTO api_usage (api_key, day, count) VALUES (?, ?, 1) "
+                "ON CONFLICT(api_key, day) DO UPDATE SET count = count + 1",
+                (api_key, day),
+            )
+            return True, used + 1
+
+    def quota_used(self, api_key: str, day: str | None = None) -> int:
+        day = day or time.strftime("%Y-%m-%d", time.gmtime())
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT count FROM api_usage WHERE api_key = ? AND day = ?",
+                (api_key, day),
+            ).fetchone()
+        return int(row["count"]) if row else 0
 
     def close(self) -> None:
         """No persistent connection to close; kept for API symmetry."""

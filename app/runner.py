@@ -10,10 +10,10 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Callable
 
-from . import diff_filter, enhance, flaky, llm, report, test_synth
+from . import cache, diff_filter, enhance, flaky, history, llm, report, test_synth
 from .adapters import get_adapter
 from .adapters.base import LanguageAdapter
-from .config import env_bool, env_int
+from .config import env_bool, env_int, env_str
 from .coverage import collect_coverage
 from .errors import AnalysisError, CancelledError
 from .execution import run_mutant as _run_mutant
@@ -21,6 +21,7 @@ from .ingest import cleanup_stale_temp, clone_repo, run_baseline
 from .sandbox import BaseSandbox, get_sandbox
 from .security import (
     enforce_repo_limits,
+    private_clone_token,
     validate_github_url,
 )
 
@@ -88,17 +89,23 @@ def analyze(
     synth_enabled: bool | None = None,
     sandbox_backend: str | None = None,
     changed_since: str | None = None,
+    workers: int | None = None,
+    locale: str | None = None,
 ) -> dict[str, Any]:
     started = time.monotonic()
     max_mutants = max_mutants or env_int("MUTANTE_MAX_MUTANTS", 20, 1, 40)
     max_mutants = max(1, min(max_mutants, 40))
     timeout_per_mutant = timeout_per_mutant or env_int("MUTANTE_TIMEOUT", 10, 1, 60)
     baseline_timeout = env_int("MUTANTE_BASELINE_TIMEOUT", 30, 1, 300)
-    workers = env_int("MUTANTE_WORKERS", 2, 1, 4)
+    workers = workers or env_int("MUTANTE_WORKERS", 2, 1, 8)
+    workers = max(1, min(workers, 8))
     if use_coverage is None:
         use_coverage = env_bool("MUTANTE_USE_COVERAGE", False)
     if synth_enabled is None:
         synth_enabled = env_bool("MUTANTE_SYNTH_ENABLED", True)
+    from . import i18n
+
+    locale = i18n.normalize_locale(locale or env_str("MUTANTE_LOCALE", "en"))
     sandbox = get_sandbox(sandbox_backend)
     warnings: list[str] = []
 
@@ -121,7 +128,12 @@ def analyze(
             normalized = validate_github_url(url or "")
             display_url = normalized.removesuffix(".git")
             progress("cloning", "Cloning repository (shallow clone)…", 0, 0)
-            repo_dir = clone_repo(normalized, temp_root, cancel_event=cancel_event)
+            repo_dir = clone_repo(
+                normalized,
+                temp_root,
+                cancel_event=cancel_event,
+                token=private_clone_token(normalized),
+            )
             progress("baseline", "Detecting runner and running baseline tests…", 0, 0)
 
         max_bytes = env_int("MUTANTE_MAX_REPO_MB", 50, 1, 500) * 1024 * 1024
@@ -190,13 +202,34 @@ def analyze(
         if not raw_mutants and not changed_since:
             raise AnalysisError("No mutable code was found for this repository and configuration.")
         total = len(raw_mutants)
-        if total:
-            progress("running", f"Running tests against {total} mutants…", 0, total)
-
-        done = 0
         results_by_id: dict[str, dict[str, Any]] = {}
+        cache_meta: dict[str, Any] = {"enabled": cache.cache_enabled(), "hits": 0}
+        to_run = list(raw_mutants)
+        mutation_cache = None
+        if cache_meta["enabled"] and raw_mutants:
+            mutation_cache = cache.MutationCache()
+            fingerprint = cache.repo_fingerprint(repo_dir)
+            if fingerprint:
+                to_run = []
+                for mutant in raw_mutants:
+                    key = cache.mutant_key(
+                        fingerprint, adapter.name, timeout_per_mutant, mutant
+                    )
+                    cached = mutation_cache.get(key)
+                    if cached is not None:
+                        results_by_id[mutant["id"]] = cached
+                        cache_meta["hits"] += 1
+                    else:
+                        to_run.append((mutant, key))
+        else:
+            to_run = [(mutant, None) for mutant in raw_mutants]
+        done = cache_meta["hits"]
+        if total:
+            suffix = f" ({cache_meta['hits']} cached)" if cache_meta["hits"] else ""
+            progress("running", f"Running tests against {total} mutants{suffix}…", done, total)
+
         cancelled = False
-        if raw_mutants:
+        if to_run:
             with ThreadPoolExecutor(max_workers=workers) as pool:
                 futures = {
                     pool.submit(
@@ -208,14 +241,14 @@ def analyze(
                         sandbox,
                         adapter,
                         cancel_event,
-                    ): mutant
-                    for mutant in raw_mutants
+                    ): (mutant, key)
+                    for mutant, key in to_run
                 }
                 for future in as_completed(futures):
                     if cancel_event is not None and cancel_event.is_set():
                         cancelled = True
                         break
-                    mutant = futures[future]
+                    mutant, key = futures[future]
                     try:
                         outcome = future.result()
                     except CancelledError:
@@ -228,6 +261,8 @@ def analyze(
                             "output_tail": f"Runner error: {exc}",
                         }
                     results_by_id[mutant["id"]] = outcome
+                    if key is not None and mutation_cache is not None:
+                        mutation_cache.put(key, outcome)
                     done += 1
                     progress("running", f"Tested {done}/{total} mutants…", done, total)
         if cancelled or (cancel_event is not None and cancel_event.is_set()):
@@ -237,7 +272,7 @@ def analyze(
         enriched: list[dict[str, Any]] = []
         for mutant in raw_mutants:
             clean = {k: v for k, v in mutant.items() if not k.startswith("_")}
-            clean = report.enrich_mutant(clean)
+            clean = report.enrich_mutant(clean, locale=locale)
             clean.update(
                 results_by_id.get(
                     mutant["id"],
@@ -311,10 +346,14 @@ def analyze(
         valid = total - errored
         if total == 0 and changed_since:
             score = 100
-            verdict = "No mutable changes were found in the diff."
+            verdict = (
+                "No se encontraron cambios mutables en el diff."
+                if locale == "es"
+                else "No mutable changes were found in the diff."
+            )
         else:
             score = round((killed / valid) * 100) if valid else 0
-            verdict = report.score_verdict(score)
+            verdict = report.score_verdict(score, locale=locale)
         flaky_meta = flaky.check_flaky(
             repo_dir,
             adapter,
@@ -354,6 +393,7 @@ def analyze(
         }
         result = {
             "repo_url": display_url,
+            "locale": locale,
             "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "duration_s": round(time.monotonic() - started, 2),
             "baseline": baseline,
@@ -380,7 +420,9 @@ def analyze(
                 "use_coverage": bool(use_coverage),
                 "llm_enabled": llm_used,
                 "llm_cache_hit": bool(llm_stats.get("cache_hit")),
+                "mutation_cache": cache_meta,
                 "synth_enabled": bool(synth_enabled),
+                "locale": locale,
             },
             "summary": {
                 "total": total,
@@ -396,7 +438,8 @@ def analyze(
             "mutants": enriched,
             "killing_tests": killing_tests,
         }
-        result["markdown_report"] = report.render_markdown(result)
+        result["executive_summary"] = history.executive_summary(result, locale)
+        result["markdown_report"] = report.render_markdown(result, locale=locale)
         if total:
             done_message = f"Done: {killed}/{valid} mutants killed ({score}% score)."
         elif changed_since:

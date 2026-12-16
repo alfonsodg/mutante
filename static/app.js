@@ -178,8 +178,11 @@ function buildPayload(extra = {}) {
   const timeout = Number($("timeout-per-mutant").value);
   if (maxMutants >= 1) payload.max_mutants = maxMutants;
   if (timeout >= 1) payload.timeout_per_mutant = timeout;
+  const workers = Number($("workers")?.value);
+  if (workers >= 1) payload.workers = workers;
   if ($("use-coverage").checked) payload.use_coverage = true;
   if (!$("synth-enabled").checked) payload.synth = false;
+  payload.locale = getLocale();
   return payload;
 }
 
@@ -226,7 +229,7 @@ document.addEventListener("click", async (event) => {
     area.remove();
   }
   const original = button.textContent;
-  button.textContent = "Copied!";
+  button.textContent = t("copy");
   button.classList.add("copied");
   setTimeout(() => {
     button.textContent = original;
@@ -245,8 +248,19 @@ function download(filename, content, type) {
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
 
-$("export-md").addEventListener("click", () => {
+$("export-md").addEventListener("click", async () => {
   if (!currentResult) return;
+  try {
+    if (currentJobId) {
+      const response = await fetch(`/api/jobs/${currentJobId}/markdown?locale=${getLocale()}`);
+      if (response.ok) {
+        download("mutante-report.md", await response.text(), "text/markdown");
+        return;
+      }
+    }
+  } catch {
+    /* fall back to embedded markdown */
+  }
   download("mutante-report.md", currentResult.markdown_report || "", "text/markdown");
 });
 
@@ -283,6 +297,13 @@ $("pr-preview").addEventListener("click", async () => {
     out.textContent = `Preview failed: ${error.message}`;
   }
 });
+
+$("lang-select").addEventListener("change", (event) => {
+  setLocale(event.target.value);
+  if (currentResult) renderResult(currentResult);
+});
+
+applyI18n();
 
 async function loadHistory() {
   const container = $("history-list");
