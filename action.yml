@@ -1,0 +1,74 @@
+name: Mutante Mutation Testing
+description: Run mutation testing on a public GitHub repo or local checkout
+inputs:
+  url:
+    description: Public GitHub repository URL to analyze
+    required: false
+    default: ""
+  path:
+    description: Local repository path to analyze
+    required: false
+    default: ""
+  max_mutants:
+    description: Maximum number of mutants to run
+    required: false
+    default: "20"
+  timeout:
+    description: Per-mutant timeout in seconds
+    required: false
+    default: "10"
+  min_score:
+    description: Minimum mutation score percentage
+    required: false
+    default: "0"
+  format:
+    description: Report format (md, json or text)
+    required: false
+    default: md
+  operators:
+    description: Comma-separated operator allowlist
+    required: false
+    default: ""
+  sandbox:
+    description: Sandbox backend (local or docker)
+    required: false
+    default: local
+  use_coverage:
+    description: Restrict mutants to covered lines (Python)
+    required: false
+    default: "false"
+  comment:
+    description: Post a review comment on the current pull request
+    required: false
+    default: "false"
+  github_token:
+    description: Token with pull-requests write access
+    required: false
+    default: ""
+runs:
+  using: composite
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+    - name: Install Mutante
+      shell: bash
+      run: |
+        python -m pip install --upgrade pip
+        python -m pip install -e .
+    - name: Run Mutante
+      shell: bash
+      env:
+        INPUT_URL: ${{ inputs.url }}
+        INPUT_PATH: ${{ inputs.path }}
+        INPUT_MAX_MUTANTS: ${{ inputs.max_mutants }}
+        INPUT_TIMEOUT: ${{ inputs.timeout }}
+        INPUT_MIN_SCORE: ${{ inputs.min_score }}
+        INPUT_FORMAT: ${{ inputs.format }}
+        INPUT_OPERATORS: ${{ inputs.operators }}
+        INPUT_SANDBOX: ${{ inputs.sandbox }}
+        INPUT_USE_COVERAGE: ${{ inputs.use_coverage }}
+        INPUT_COMMENT: ${{ inputs.comment }}
+        GITHUB_TOKEN: ${{ inputs.github_token }}
+      run: python scripts/github_action.py

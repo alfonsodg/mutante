@@ -1,0 +1,27 @@
+name: Mutation testing
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  mutante:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run Mutante
+        uses: alfonsodg/mutante@main
+        with:
+          path: "."
+          max_mutants: "20"
+          timeout: "10"
+          min_score: "60"
+          format: md
+          comment: "true"
+          github_token: ${{ secrets.GITHUB_TOKEN }}

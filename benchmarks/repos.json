@@ -1,0 +1,29 @@
+{
+  "repos": [
+    {
+      "name": "mutante-demo",
+      "url": "https://github.com/alfonsodg/mutante-demo",
+      "sample": true,
+      "language": "python",
+      "why": "Bundled offline demo with a known surviving boundary mutant."
+    },
+    {
+      "name": "itsdangerous",
+      "url": "https://github.com/pallets/itsdangerous",
+      "language": "python",
+      "why": "Small, stdlib-heavy library with a fast pytest suite."
+    },
+    {
+      "name": "markupsafe",
+      "url": "https://github.com/pallets/markupsafe",
+      "language": "python",
+      "why": "Compact library with pure-Python fallback and pytest tests."
+    },
+    {
+      "name": "more-itertools",
+      "url": "https://github.com/more-itertools/more-itertools",
+      "language": "python",
+      "why": "Pure-Python utility collection with a large pytest suite."
+    }
+  ]
+}
