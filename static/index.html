@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Mutante — find the bugs your tests miss</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🧬</text></svg>" />
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo" aria-hidden="true">&#129514;</span>
+      <div>
+        <h1>Mutante</h1>
+        <p class="tagline">Paste a Python repo. See which bugs your tests don't catch.</p>
+      </div>
+    </div>
+    <a class="ghost" href="https://github.com/alfonsodg/mutante" target="_blank" rel="noreferrer">GitHub</a>
+  </header>
+
+  <main>
+    <section class="panel hero">
+      <form id="analyze-form" autocomplete="off">
+        <label for="repo-url">Public GitHub repository URL</label>
+        <div class="input-row">
+          <input id="repo-url" name="url" type="url" placeholder="https://github.com/owner/repo" required />
+          <button type="submit" class="btn primary" id="analyze-btn">Analyze repo</button>
+        </div>
+        <div class="hero-foot">
+          <button type="button" class="btn ghost" id="sample-btn">Try the sample repo</button>
+          <span class="hint">Python + pytest &middot; shallow clone &middot; isolated temp copy per mutant &middot; timeout per mutant</span>
+        </div>
+      </form>
+    </section>
+
+    <section id="progress-panel" class="panel progress-panel hidden" aria-live="polite">
+      <div class="progress-head">
+        <span id="stage-badge" class="badge">queued</span>
+        <span id="progress-message">Starting…</span>
+        <span id="progress-count" class="muted"></span>
+      </div>
+      <div class="bar"><div id="progress-fill" class="bar-fill"></div></div>
+    </section>
+
+    <section id="error-panel" class="panel error-panel hidden">
+      <h2>Could not analyze this repo</h2>
+      <p id="error-message"></p>
+      <pre id="error-output" class="output hidden"></pre>
+    </section>
+
+    <section id="results" class="hidden">
+      <div class="score-grid">
+        <div class="panel score-card">
+          <p class="eyebrow">Mutation score</p>
+          <div class="score-line">
+            <span id="score-value">0%</span>
+            <span id="score-fraction" class="muted"></span>
+          </div>
+          <p id="score-verdict" class="verdict"></p>
+          <p id="repo-meta" class="muted small"></p>
+        </div>
+        <div class="stat-cards">
+          <div class="panel stat"><span id="stat-total" class="stat-num">0</span><span class="stat-label">mutants generated</span></div>
+          <div class="panel stat good"><span id="stat-killed" class="stat-num">0</span><span class="stat-label">killed by tests</span></div>
+          <div class="panel stat bad"><span id="stat-survived" class="stat-num">0</span><span class="stat-label">survived (bugs missed)</span></div>
+        </div>
+      </div>
+
+      <div class="panel toolbar">
+        <div>
+          <h2 class="section-title">Surviving mutants</h2>
+          <p class="muted small">Each survivor is a change your test suite accepted without failing.</p>
+        </div>
+        <div class="toolbar-actions">
+          <button type="button" class="btn ghost" id="export-md">Download Markdown</button>
+          <button type="button" class="btn ghost" id="export-json">Download JSON</button>
+        </div>
+      </div>
+
+      <div id="survivors-list" class="cards"></div>
+
+      <details id="killed-details" class="panel killed-panel">
+        <summary><span id="killed-summary">Killed mutants</span></summary>
+        <div id="killed-list" class="killed-list"></div>
+      </details>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <span>Mutante &middot; built for the Fireworks Ultra-fast Buildathon</span>
+    <span class="muted">Runs user code only in temporary directories with timeouts. No network sandbox by default — see README.</span>
+  </footer>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
